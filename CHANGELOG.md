@@ -4,4 +4,4 @@ What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
 ## 0.1.0
 
-Started from the Sharadox library template: the scaffold, its license and the branch flow.
+Appointments for collections, deliveries and installations at an address, booking teams, people and vehicles; conflicts with other bookings, absences, retired vehicles and working hours (in code, and by triggers at commit); slots offered to the client and the client's choice; free slot suggestions on the company's wall clock (the clock changes included); calendar files (RFC 5545); the operations for agents; and the screens (calendar, appointment card, Set Time, Offer Slots, slot picker, Teams, Vehicles, Absences) in English and Portuguese. Started from the Sharadox library template.

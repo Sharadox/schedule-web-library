@@ -1,0 +1,51 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { ToastProvider } from "@sharadox/interface-web-library/toast";
+import { VehicleSection } from "@sharadox/schedule-web-library/vehicle-section";
+import type { VehicleSectionProperties } from "@sharadox/schedule-web-library/vehicle-section/type";
+
+afterEach(cleanup);
+
+const list = (properties: Partial<VehicleSectionProperties>) => (
+  <ToastProvider label="Communications" dismissLabel="Dismiss">
+    <VehicleSection
+      locale="pt"
+      vehicles={[
+        { id: "v1", name: "Carrinha", plate: "AA-00-BB", retired: false },
+        { id: "v2", name: "Antiga", plate: "OLD-1", retired: true },
+      ]}
+      onCreate={vi.fn(async () => null)}
+      onUpdate={vi.fn(async () => null)}
+      onDelete={vi.fn(async () => null)}
+      {...properties}
+    />
+  </ToastProvider>
+);
+
+test("lists the fleet in Portuguese, a retired vehicle marked and not editable", () => {
+  render(list({}));
+  expect(screen.getByRole("heading", { name: "Viaturas" })).toBeTruthy();
+  expect(screen.getByText("Retirada")).toBeTruthy();
+  expect(within(screen.getByText("Antiga").closest("li")!).queryByRole("button", { name: "Editar" })).toBeNull();
+});
+
+test("adds, edits and deletes vehicles", async () => {
+  const onCreate = vi.fn(async () => null);
+  const onUpdate = vi.fn(async () => null);
+  const onDelete = vi.fn(async () => null);
+  render(list({ onCreate, onUpdate, onDelete }));
+  fireEvent.click(screen.getByRole("button", { name: "Adicionar Viatura" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Nome" }), { target: { value: "Camião" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Matrícula" }), { target: { value: "cc-11-dd" } });
+  await act(async () => fireEvent.submit(screen.getByRole("textbox", { name: "Nome" }).closest("form")!));
+  expect(onCreate).toHaveBeenCalledWith({ name: "Camião", plate: "CC-11-DD" });
+  fireEvent.click(within(screen.getByText("Carrinha").closest("li")!).getByRole("button", { name: "Editar" }));
+  await act(async () => fireEvent.submit(screen.getByRole("textbox", { name: "Nome" }).closest("form")!));
+  expect(onUpdate).toHaveBeenCalledWith({ vehicleId: "v1", name: "Carrinha", plate: "AA-00-BB" });
+  await act(async () =>
+    fireEvent.click(within(screen.getByText("Antiga").closest("li")!).getByRole("button", { name: "Eliminar" })),
+  );
+  expect(onDelete).toHaveBeenCalledWith("v2");
+  expect(screen.queryByText("Antiga")).toBeNull();
+});

@@ -1,0 +1,153 @@
+"use client";
+import { Suspense, use, useMemo, useState } from "react";
+import { Button } from "@sharadox/interface-web-library/button";
+import { Card } from "@sharadox/interface-web-library/card";
+import { EmptyState } from "@sharadox/interface-web-library/empty-state";
+import { SkeletonValue } from "@sharadox/interface-web-library/skeleton-value";
+import { useOptimisticList } from "@sharadox/interface-web-library/optimistic-list";
+import { useScreenAction } from "@sharadox/interface-web-library/screen-action";
+import { explainScheduleRefusal, SCHEDULE_WORDS, say } from "@sharadox/schedule-web-library/schedule-words";
+import styles from "./index.module.scss";
+import type { ResourceListProperties } from "@sharadox/schedule-web-library/resource-list/type";
+
+type Shown<Item> = Omit<ResourceListProperties<Item>, "items"> & { items: readonly Item[] | undefined };
+
+/** The card: Add first, then each item with Edit and Delete, or a skeleton while they are on their way. */
+function ListView<Item>(properties: Shown<Item>) {
+  const {
+    locale,
+    title,
+    addLabel,
+    emptyTitle,
+    emptyText,
+    items,
+    identify,
+    describe,
+    fields,
+    readItem,
+    onSave,
+    onDelete,
+  } = properties;
+  const words = useMemo(
+    () => ({
+      done: say(SCHEDULE_WORDS.common.saved, locale),
+      failed: say(SCHEDULE_WORDS.common.failed, locale),
+      explain: (refusal: { reason: string }) => explainScheduleRefusal(refusal, locale),
+    }),
+    [locale],
+  );
+  const run = useScreenAction(words);
+  const list = useOptimisticList(items ?? [], identify);
+  // The form open: "" to add, an item's id to edit it, null for none.
+  const [editing, setEditing] = useState<string | null>(null);
+  const editable = properties.editable ?? (() => true);
+
+  const form = (item: Item | undefined) => (
+    <form
+      className={styles.form}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        setEditing(null);
+        const shown = readItem(data, item);
+        const save = () =>
+          run(() => onSave(data, item), say(item ? SCHEDULE_WORDS.common.saved : SCHEDULE_WORDS.common.added, locale));
+        if (item) await save();
+        else await list.add(shown, save);
+      }}
+    >
+      {fields(item)}
+      <div className={styles.buttons}>
+        <Button type="button" look="plain" onClick={() => setEditing(null)}>
+          {say(SCHEDULE_WORDS.common.cancel, locale)}
+        </Button>
+        <Button type="submit" look="primary">
+          {say(SCHEDULE_WORDS.common.save, locale)}
+        </Button>
+      </div>
+    </form>
+  );
+
+  const add = (
+    <Button
+      look="secondary"
+      icon="plus"
+      disabled={items === undefined || editing !== null}
+      onClick={() => setEditing("")}
+    >
+      {addLabel}
+    </Button>
+  );
+  return (
+    <Card title={title} action={add}>
+      {editing === "" && form(undefined)}
+      {items === undefined ? (
+        <SkeletonValue width="24ch" label={say(SCHEDULE_WORDS.common.loading, locale)} />
+      ) : list.items.length === 0 ? (
+        <EmptyState compact title={emptyTitle} description={emptyText} />
+      ) : (
+        <ul className={styles.list}>
+          {list.items.map(({ item, pending }) => {
+            const id = identify(item);
+            if (editing === id) return <li key={id}>{form(item)}</li>;
+            return (
+              <li
+                key={id}
+                className={pending ? `${styles.item} ${styles.pending}` : styles.item}
+                aria-busy={pending || undefined}
+              >
+                <div className={styles.text}>{describe(item)}</div>
+                <div className={styles.buttons}>
+                  {editable(item) && (
+                    <Button
+                      look="plain"
+                      icon="pencil"
+                      disabled={pending || editing !== null}
+                      onClick={() => setEditing(id)}
+                    >
+                      {say(SCHEDULE_WORDS.common.edit, locale)}
+                    </Button>
+                  )}
+                  {onDelete && (
+                    <Button
+                      look="plain"
+                      icon="trash"
+                      disabled={pending}
+                      onClick={() =>
+                        list.remove(id, () => run(() => onDelete(item), say(SCHEDULE_WORDS.common.deleted, locale)))
+                      }
+                    >
+                      {say(SCHEDULE_WORDS.common.delete, locale)}
+                    </Button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/** The list once its items are there. */
+function LoadedList<Item>({ items, ...properties }: ResourceListProperties<Item>) {
+  return <ListView {...properties} items={items instanceof Promise ? use(items) : items} />;
+}
+
+/**
+ * A card listing things of the schedule (teams, vehicles, absences): Add first, which opens the form; each item with
+ * Edit (the form in its place, Save and Cancel) and Delete. An added item shows at once and a deleted one goes at
+ * once, with a loader until the server answers, taken back if refused, with a notification either way. While the
+ * items are on their way, the card shows with a skeleton and Add disabled.
+ *
+ * @example
+ * <ResourceList locale="en" title="Vehicles" addLabel="Add Vehicle" items={vehicles} identify={(vehicle) => vehicle.id} … />
+ */
+export function ResourceList<Item>(properties: ResourceListProperties<Item>) {
+  return (
+    <Suspense fallback={<ListView {...properties} items={undefined} />}>
+      <LoadedList {...properties} />
+    </Suspense>
+  );
+}
