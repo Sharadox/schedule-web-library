@@ -1,6 +1,6 @@
 import type { Kysely } from "kysely";
 import { checkAbsenceDays } from "@sharadox/schedule-web-library/absence-check";
-import { databaseErrorCode } from "@sharadox/schedule-web-library/database-error-code";
+import { databaseErrorCode } from "@sharadox/database-web-library/database-error-code";
 import { ScheduleRefusal } from "@sharadox/schedule-web-library/schedule-refusal";
 import type { ScheduleDatabase } from "@sharadox/schedule-web-library/schedule-database/type";
 

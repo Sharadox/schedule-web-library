@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 import { findConflicts } from "@sharadox/schedule-web-library/conflict-find";
-import { databaseErrorCode } from "@sharadox/schedule-web-library/database-error-code";
+import { databaseErrorCode } from "@sharadox/database-web-library/database-error-code";
 import { selectAppointments } from "@sharadox/schedule-web-library/appointment-select";
 import { ScheduleRefusal } from "@sharadox/schedule-web-library/schedule-refusal";
 import type { ConflictRequest } from "@sharadox/schedule-web-library/conflict-find/type";

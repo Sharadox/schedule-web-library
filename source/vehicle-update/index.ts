@@ -1,5 +1,5 @@
 import type { Kysely } from "kysely";
-import { databaseErrorCode } from "@sharadox/schedule-web-library/database-error-code";
+import { databaseErrorCode } from "@sharadox/database-web-library/database-error-code";
 import { ScheduleRefusal } from "@sharadox/schedule-web-library/schedule-refusal";
 import { normalizeVehicle } from "@sharadox/schedule-web-library/vehicle-normalize";
 import type { ScheduleDatabase } from "@sharadox/schedule-web-library/schedule-database/type";
