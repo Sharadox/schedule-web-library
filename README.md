@@ -175,7 +175,8 @@ url?, organizer? })` → its event (`UID` `<id>@<domain>`, `SEQUENCE` the appoin
   `VEHICLE_NAME_MAXIMUM_LENGTH`; types `Appointment`, `AppointmentSlot`, `AppointmentState`, `Team`, `Vehicle`,
   `Absence`, `TimeSpan`, `ScheduleConfiguration`, `ScheduleOptions`, `ScheduleEvent`, `ScheduleResources`, `Conflict`.
 - **`schedule-refusal`** `ScheduleRefusal`, `isScheduleRefusal`; type `ScheduleRefusalReason`.
-- **`database-error-code`** `databaseErrorCode`.
+
+Database errors are read with database-web-library's `database-error-code`.
 
 ### Operations (agent-first)
 
