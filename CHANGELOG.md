@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.1
+
+Pins the platform's shared development builds (time-web-library 0.5.0-development.65), so every platform library gets one copy of each.
+
 ## 0.2.0
 
 Database errors are read with database-web-library's `databaseErrorCode` (0.8.0); the library's own `database-error-code` export is gone.
