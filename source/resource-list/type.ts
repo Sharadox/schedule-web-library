@@ -25,6 +25,8 @@ export interface ResourceListProperties<Item> {
   onSave: (form: FormData, item: Item | undefined) => Promise<ScreenAnswer>;
   /** Deletes an item; without it there is no Delete. */
   onDelete?: (item: Item) => Promise<ScreenAnswer>;
+  /** Whether Add shows (true unless told). */
+  addable?: boolean;
   /** Whether an item can be edited (every one unless told). */
   editable?: (item: Item) => boolean;
 }

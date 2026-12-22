@@ -16,7 +16,8 @@ const readTeam = (form: FormData, team: Team | undefined): Team => ({
 
 /**
  * The Teams section: each team's name and members, Add Team first, then Edit (its identifier and members, ticked
- * from the staff) and Delete (refused while a visit books it).
+ * from the staff) and Delete (refused while a visit books it). Each action shows only when its callback is given:
+ * none, and the teams are read-only.
  *
  * @example
  * <TeamSection locale="en" teams={teams} people={staff} teamLabel={(identifier) => words[identifier]} onCreate={create} onUpdate={update} onDelete={remove} />
@@ -76,11 +77,13 @@ export function TeamSection({
         </>
       )}
       readItem={readTeam}
+      addable={onCreate !== undefined}
+      editable={() => onUpdate !== undefined}
       onSave={(form, team) => {
         const { identifier, memberIds } = readTeam(form, team);
-        return team ? onUpdate({ teamId: team.id, identifier, memberIds }) : onCreate({ identifier, memberIds });
+        return team ? onUpdate!({ teamId: team.id, identifier, memberIds }) : onCreate!({ identifier, memberIds });
       }}
-      onDelete={(team) => onDelete(team.id)}
+      {...(onDelete ? { onDelete: (team: Team) => onDelete(team.id) } : {})}
     />
   );
 }

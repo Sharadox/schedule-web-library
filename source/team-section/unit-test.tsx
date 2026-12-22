@@ -75,3 +75,28 @@ test("edits a team in its place, and deletes one at once (back if refused)", asy
   expect(screen.getByText("A visit books this team: take it off the visit first.")).toBeTruthy();
   expect(screen.getByText("drivers")).toBeTruthy();
 });
+
+test("each action shows only when given: without them, the teams read-only", () => {
+  render(
+    <ToastProvider label="Communications" dismissLabel="Dismiss">
+      <TeamSection locale="en" teams={[{ id: "t1", identifier: "fitters", memberIds: ["p1"] }]} people={PEOPLE} />
+    </ToastProvider>,
+  );
+  expect(screen.getByText("fitters")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add Team" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  cleanup();
+  const onUpdate = vi.fn(async () => null);
+  render(list({ onCreate: undefined, onDelete: undefined, onUpdate }));
+  expect(screen.queryByRole("button", { name: "Add Team" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(2);
+});
+
+test("Add Team comes before the teams, in a row of its own, never beside them", () => {
+  render(list({}));
+  const button = screen.getByRole("button", { name: "Add Team" });
+  expect(button.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(button.closest(".tools")).toBeTruthy();
+});

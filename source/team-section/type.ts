@@ -10,7 +10,10 @@ export interface TeamSectionProperties {
   people: readonly CalendarResource[];
   /** A team's name from its identifier (the configuration's words); the identifier itself unless given. */
   teamLabel?: (identifier: string) => string;
-  onCreate: (team: { identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>;
-  onUpdate: (team: { teamId: string; identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>;
-  onDelete: (teamId: string) => Promise<ScreenAnswer>;
+  /** Adds a team; without it there is no Add Team. */
+  onCreate?: (team: { identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>;
+  /** Changes a team; without it there is no Edit. */
+  onUpdate?: (team: { teamId: string; identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>;
+  /** Deletes a team; without it there is no Delete. */
+  onDelete?: (teamId: string) => Promise<ScreenAnswer>;
 }

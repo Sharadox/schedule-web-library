@@ -12,7 +12,7 @@ import type { ResourceListProperties } from "@sharadox/schedule-web-library/reso
 
 type Shown<Item> = Omit<ResourceListProperties<Item>, "items"> & { items: readonly Item[] | undefined };
 
-/** The card: Add first, then each item with Edit and Delete, or a skeleton while they are on their way. */
+/** The card: Add first (a row of its own, before the list), then each item with Edit and Delete, or a skeleton while they are on their way. */
 function ListView<Item>(properties: Shown<Item>) {
   const {
     locale,
@@ -68,7 +68,7 @@ function ListView<Item>(properties: Shown<Item>) {
     </form>
   );
 
-  const add = (
+  const add = (properties.addable ?? true) && (
     <Button
       look="secondary"
       icon="plus"
@@ -79,7 +79,8 @@ function ListView<Item>(properties: Shown<Item>) {
     </Button>
   );
   return (
-    <Card title={title} action={add}>
+    <Card title={title}>
+      {add && <div className={styles.tools}>{add}</div>}
       {editing === "" && form(undefined)}
       {items === undefined ? (
         <SkeletonValue width="24ch" label={say(SCHEDULE_WORDS.common.loading, locale)} />
