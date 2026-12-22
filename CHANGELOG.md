@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.3
+
+interface-web-library 0.5.3: one copy.
+
 ## 0.2.2
 
 TeamSection's onCreate, onUpdate and onDelete are optional (each action shows only when given); ResourceList puts Add in a row of its own before the list (addable to hide it) and wraps an item's buttons under it on a narrow screen; SlotPicker's times wrap, so it fits 320 px. Moves to interface-web-library 0.5.2-development.50 (Card and EditablePanel wrap their actions on narrow screens; FilterBar wraps), the one interface build every site shares.
