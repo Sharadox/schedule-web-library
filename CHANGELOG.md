@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.4
+
+A refusal the application already put in words shows as it is in the schedule's screens (Offer Slots, Set Time), instead of the generic sentence.
+
 ## 0.2.3
 
 interface-web-library 0.5.3: one copy.
