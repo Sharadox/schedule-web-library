@@ -200,9 +200,12 @@ people?, vehicles?, showCanceled?, view…, date… })`: the interface's Calenda
 slotsOffered, suggestSlots?, onConfirm?, onFinish?, onCancel?, onOfferSlots?, onSetTime? })`.
 - **`appointment-time-form`** `AppointmentTimeForm` (Set Time); **`slot-offer-form`** `SlotOfferForm` (Offer Slots);
   **`duration-select`** `DurationSelect`.
-- **`slot-picker`** `SlotPicker({ locale, timeZone, appointment, title, onChoose })`: the client's page.
+- **`slot-picker`** `SlotPicker({ locale, timeZone, appointment, title, onChoose })`: the client's page; a time too
+  long for a narrow screen wraps onto two lines (it fits 320 px).
 - **`team-section`** `TeamSection`, **`vehicle-section`** `VehicleSection`, **`absence-section`** `AbsenceSection`,
-  built on **`resource-list`** `ResourceList` (Add first, Edit in place, Delete, optimistic).
+  built on **`resource-list`** `ResourceList` (Add first, in a row of its own before the list, unless `addable` is
+  false; Edit in place, Delete, optimistic). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
+  optional: Add Team, Edit and Delete show only when given.
 - **`schedule-words`** `SCHEDULE_WORDS`, `say`, `explainScheduleRefusal`, `stateWords`, `calendarWords`,
   `dateFieldWords`, `dateRangeWords`; **`appointment-tone`** `APPOINTMENT_TONE`; **`time-span-format`**
   `formatTimeSpan`, `INTL_LOCALE`; **`local-moment`** `toLocalMoment`, `fromLocalMoment`.
