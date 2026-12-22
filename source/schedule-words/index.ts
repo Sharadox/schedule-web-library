@@ -171,20 +171,24 @@ export function say(text: ScheduleText, locale: ScheduleLocale): string {
   return text[locale];
 }
 
+/** A refusal's machine reason (`time-past`), as against one an application already put in words. */
+const IDENTIFIER = /^[a-z0-9-]*$/;
+
 /**
- * The words of a refusal's reason, and of each conflict it carries (a schedule function's, or the application's own,
- * which falls back to a generic sentence).
+ * The words of a refusal's reason, and of each conflict it carries (a schedule function's); a reason the application
+ * already put in words (anything but a kebab-case identifier: a sentence) as it is; any other, a generic sentence.
  *
  * @example
  * explainScheduleRefusal({ reason: "appointment-conflict", conflicts: [{ kind: "vehicle" }] }, "en");
  * // "That time doesn't work. The vehicle is booked then."
+ * explainScheduleRefusal({ reason: "This job has no address yet." }, "en"); // as it is
  */
 export function explainScheduleRefusal(
   { reason, conflicts = [] }: { reason: string; conflicts?: readonly { kind: string }[] },
   locale: ScheduleLocale,
 ): string {
   const known = (SCHEDULE_WORDS.refusal as Record<string, ScheduleText>)[reason];
-  if (!known) return SCHEDULE_WORDS.common.failed[locale];
+  if (!known) return IDENTIFIER.test(reason) ? SCHEDULE_WORDS.common.failed[locale] : reason;
   const kinds = [...new Set(conflicts.map(({ kind }) => kind))];
   const details = kinds
     .map((kind) => (SCHEDULE_WORDS.conflict as Record<string, ScheduleText>)[kind]?.[locale])

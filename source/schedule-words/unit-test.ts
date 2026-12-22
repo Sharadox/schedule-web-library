@@ -39,6 +39,8 @@ test("explains a refusal with its conflicts, and anything else generically", () 
   ).toBe("That time doesn't work. The vehicle is booked then. Someone is away that day.");
   expect(explainScheduleRefusal({ reason: "time-past" }, "pt")).toBe("Essa hora já passou.");
   expect(explainScheduleRefusal({ reason: "rate-limited" }, "en")).toBe("That didn't work. Please try again.");
+  // A refusal the application already put in words (its own, explained) is shown as it is.
+  expect(explainScheduleRefusal({ reason: "This job has no address yet." }, "en")).toBe("This job has no address yet.");
 });
 
 test("gives the interface pieces their words", () => {
