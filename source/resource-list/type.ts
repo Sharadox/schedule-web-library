@@ -4,8 +4,8 @@ import type { ScheduleLocale } from "@sharadox/schedule-web-library/schedule-wor
 
 export interface ResourceListProperties<Item> {
   locale: ScheduleLocale;
-  /** The card's title ("Teams"). */
-  title: string;
+  /** The card's title ("Teams"); none under a section heading that already says it. */
+  title: string | undefined;
   /** The Add button ("Add Team"). */
   addLabel: string;
   /** What shows while there are none. */

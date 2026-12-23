@@ -22,11 +22,18 @@ const readVehicle = (form: FormData, vehicle: Vehicle | undefined): Vehicle => (
  * @example
  * <VehicleSection locale="en" vehicles={vehicles} onCreate={create} onUpdate={update} onDelete={remove} />
  */
-export function VehicleSection({ locale, vehicles, onCreate, onUpdate, onDelete }: VehicleSectionProperties) {
+export function VehicleSection({
+  locale,
+  vehicles,
+  onCreate,
+  onUpdate,
+  onDelete,
+  hideTitle,
+}: VehicleSectionProperties) {
   return (
     <ResourceList<Vehicle>
       locale={locale}
-      title={say(SCHEDULE_WORDS.vehicle.vehicles, locale)}
+      title={hideTitle ? undefined : say(SCHEDULE_WORDS.vehicle.vehicles, locale)}
       addLabel={say(SCHEDULE_WORDS.vehicle.add, locale)}
       emptyTitle={say(SCHEDULE_WORDS.vehicle.noVehicles, locale)}
       emptyText={say(SCHEDULE_WORDS.vehicle.noVehiclesText, locale)}

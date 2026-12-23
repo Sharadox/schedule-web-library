@@ -49,3 +49,8 @@ test("adds, edits and deletes vehicles", async () => {
   expect(onDelete).toHaveBeenCalledWith("v2");
   expect(screen.queryByText("Antiga")).toBeNull();
 });
+
+test("hideTitle: under a section heading that already says it, the card has no title of its own", async () => {
+  await act(async () => render(list({ hideTitle: true })));
+  expect(screen.queryByRole("heading", { name: "Viaturas" })).toBeNull();
+});

@@ -30,12 +30,13 @@ export function TeamSection({
   onCreate,
   onUpdate,
   onDelete,
+  hideTitle,
 }: TeamSectionProperties) {
   const name = (id: string) => people.find((person) => person.id === id)?.label ?? id;
   return (
     <ResourceList<Team>
       locale={locale}
-      title={say(SCHEDULE_WORDS.team.teams, locale)}
+      title={hideTitle ? undefined : say(SCHEDULE_WORDS.team.teams, locale)}
       addLabel={say(SCHEDULE_WORDS.team.add, locale)}
       emptyTitle={say(SCHEDULE_WORDS.team.noTeams, locale)}
       emptyText={say(SCHEDULE_WORDS.team.noTeamsText, locale)}

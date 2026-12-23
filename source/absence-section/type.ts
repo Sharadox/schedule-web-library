@@ -13,4 +13,6 @@ export interface AbsenceSectionProperties {
   onCreate: (absence: { accountId: string; startsOn: string; endsOn: string }) => Promise<ScreenAnswer>;
   onUpdate: (absence: { absenceId: string; startsOn: string; endsOn: string }) => Promise<ScreenAnswer>;
   onDelete: (absenceId: string) => Promise<ScreenAnswer>;
+  /** Draws the card without its own title, for a page whose section heading already says it. */
+  hideTitle?: boolean;
 }
