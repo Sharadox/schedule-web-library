@@ -17,8 +17,13 @@ export interface ResourceListProperties<Item> {
   identify: (item: Item) => string;
   /** An item's row: its words. */
   describe: (item: Item) => ReactNode;
-  /** The form's fields, empty to add or filled to edit `item`. */
-  fields: (item: Item | undefined) => ReactNode;
+  /**
+   * The form's fields, empty to add or filled to edit `item`; `errorOn(name)` is the words of the last save's refusal
+   * when it is about the field `name` (`refusalField`), null otherwise: pass it as that field's `error`.
+   */
+  fields: (item: Item | undefined, errorOn: (name: string) => string | null) => ReactNode;
+  /** The field (its form name) a refusal is about (`plate-taken` → `plate`), or null; none by default. */
+  refusalField?: (reason: string) => string | null;
   /** The item a submitted form shows at once (`item` when editing). */
   readItem: (form: FormData, item: Item | undefined) => Item;
   /** Saves the form: adds (no `item`) or changes `item`. */

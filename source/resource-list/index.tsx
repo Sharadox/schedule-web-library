@@ -8,6 +8,7 @@ import { useOptimisticList } from "@sharadox/interface-web-library/optimistic-li
 import { useScreenAction } from "@sharadox/interface-web-library/screen-action";
 import { explainScheduleRefusal, SCHEDULE_WORDS, say } from "@sharadox/schedule-web-library/schedule-words";
 import styles from "./index.module.scss";
+import type { ScreenAnswer } from "@sharadox/interface-web-library/screen-action/type";
 import type { ResourceListProperties } from "@sharadox/schedule-web-library/resource-list/type";
 
 type Shown<Item> = Omit<ResourceListProperties<Item>, "items"> & { items: readonly Item[] | undefined };
@@ -27,6 +28,7 @@ function ListView<Item>(properties: Shown<Item>) {
     readItem,
     onSave,
     onDelete,
+    refusalField = () => null,
   } = properties;
   const words = useMemo(
     () => ({
@@ -42,6 +44,14 @@ function ListView<Item>(properties: Shown<Item>) {
   const [editing, setEditing] = useState<string | null>(null);
   // The server answering Save: the form stays open, waiting, and closes only once it is done.
   const [saving, setSaving] = useState(false);
+  // The server's refusal of the last Save: on the field it is about (and in a notification), everything typed kept.
+  const [refusal, setRefusal] = useState<ScreenAnswer>(null);
+  const refused = refusal && refusalField(refusal.reason);
+  const errorOn = (name: string) => (refused === name ? explainScheduleRefusal(refusal!, locale) : null);
+  const open = (id: string | null) => {
+    setRefusal(null);
+    setEditing(id);
+  };
   const editable = properties.editable ?? (() => true);
 
   const form = (item: Item | undefined) => (
@@ -51,18 +61,24 @@ function ListView<Item>(properties: Shown<Item>) {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         const shown = readItem(data, item);
+        let answer = null as ScreenAnswer;
         const save = () =>
-          run(() => onSave(data, item), say(item ? SCHEDULE_WORDS.common.saved : SCHEDULE_WORDS.common.added, locale));
+          run(
+            async () => (answer = await onSave(data, item)),
+            say(item ? SCHEDULE_WORDS.common.saved : SCHEDULE_WORDS.common.added, locale),
+          );
+        setRefusal(null);
         setSaving(true);
         const done = item ? await save() : await list.add(shown, save);
         setSaving(false);
+        setRefusal(answer);
         // Done, the form closes; refused, it stays as typed (the notification says why).
         setEditing((open) => (done ? null : open));
       }}
     >
-      {fields(item)}
+      {fields(item, errorOn)}
       <div className={styles.buttons}>
-        <Button type="button" look="plain" onClick={() => setEditing(null)}>
+        <Button type="button" look="plain" onClick={() => open(null)}>
           {say(SCHEDULE_WORDS.common.cancel, locale)}
         </Button>
         <Button type="submit" look="primary" pending={saving} pendingLabel={say(SCHEDULE_WORDS.common.saving, locale)}>
@@ -73,12 +89,7 @@ function ListView<Item>(properties: Shown<Item>) {
   );
 
   const add = (properties.addable ?? true) && (
-    <Button
-      look="secondary"
-      icon="plus"
-      disabled={items === undefined || editing !== null}
-      onClick={() => setEditing("")}
-    >
+    <Button look="secondary" icon="plus" disabled={items === undefined || editing !== null} onClick={() => open("")}>
       {addLabel}
     </Button>
   );
@@ -104,12 +115,7 @@ function ListView<Item>(properties: Shown<Item>) {
                 <div className={styles.text}>{describe(item)}</div>
                 <div className={styles.buttons}>
                   {editable(item) && (
-                    <Button
-                      look="plain"
-                      icon="pencil"
-                      disabled={pending || editing !== null}
-                      onClick={() => setEditing(id)}
-                    >
+                    <Button look="plain" icon="pencil" disabled={pending || editing !== null} onClick={() => open(id)}>
                       {say(SCHEDULE_WORDS.common.edit, locale)}
                     </Button>
                   )}
@@ -143,8 +149,9 @@ function LoadedList<Item>({ items, ...properties }: ResourceListProperties<Item>
 /**
  * A card listing things of the schedule (teams, vehicles, absences): Add first, which opens the form; each item with
  * Edit (the form in its place, Save and Cancel) and Delete. An added item shows at once and a deleted one goes at
- * once, with a loader until the server answers, taken back if refused, with a notification either way. While the
- * items are on their way, the card shows with a skeleton and Add disabled.
+ * once, with a loader until the server answers, taken back if refused, with a notification either way; a refusal also
+ * shows on the field it is about (`refusalField`), the form kept as typed. While the items are on their way, the card
+ * shows with a skeleton and Add disabled.
  *
  * @example
  * <ResourceList locale="en" title="Vehicles" addLabel="Add Vehicle" items={vehicles} identify={(vehicle) => vehicle.id} … />

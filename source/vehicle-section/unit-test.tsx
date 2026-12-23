@@ -64,3 +64,29 @@ test("a refused vehicle keeps its form open as typed", async () => {
   expect(onCreate).toHaveBeenCalled();
   expect((screen.getByRole("textbox", { name: "Nome" }) as HTMLInputElement).value).toBe("Camião");
 });
+
+test("a plate another vehicle has shows on the Plate field and as a notification; an edit's too", async () => {
+  const onCreate = vi.fn(async () => ({ reason: "plate-taken" }) as { reason: string } | null);
+  const onUpdate = vi.fn(async () => ({ reason: "plate-taken" }) as { reason: string } | null);
+  render(list({ onCreate, onUpdate }));
+  fireEvent.click(screen.getByRole("button", { name: "Adicionar Viatura" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Nome" }), { target: { value: "Camião" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Matrícula" }), { target: { value: "AA-00-BB" } });
+  await act(async () => fireEvent.submit(screen.getByRole("textbox", { name: "Nome" }).closest("form")!));
+  const plate = screen.getByRole("textbox", { name: "Matrícula" });
+  expect(plate.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("textbox", { name: "Nome" }).getAttribute("aria-invalid")).toBeNull();
+  // On the field, and as a notification.
+  expect(screen.getAllByText("Outra viatura tem essa matrícula.")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Editar" })[0]!);
+  // A form opened again starts unmarked.
+  const edited = screen.getByRole("textbox", { name: "Matrícula" });
+  expect(edited.getAttribute("aria-invalid")).toBeNull();
+  await act(async () => fireEvent.submit(edited.closest("form")!));
+  expect(screen.getByRole("textbox", { name: "Matrícula" }).getAttribute("aria-invalid")).toBe("true");
+  // A refusal about no one field marks none.
+  onUpdate.mockImplementation(async () => ({ reason: "vehicle-invalid" }));
+  await act(async () => fireEvent.submit(screen.getByRole("textbox", { name: "Matrícula" }).closest("form")!));
+  expect(screen.getByRole("textbox", { name: "Matrícula" }).getAttribute("aria-invalid")).toBeNull();
+});

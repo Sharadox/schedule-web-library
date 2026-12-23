@@ -52,13 +52,15 @@ export function TeamSection({
           </small>
         </>
       )}
-      fields={(team) => (
+      refusalField={(reason) => (reason === "identifier-taken" ? "identifier" : null)}
+      fields={(team, errorOn) => (
         <>
           <TextField
             label={say(SCHEDULE_WORDS.team.identifier, locale)}
             hint={say(SCHEDULE_WORDS.team.identifierHint, locale)}
             name="identifier"
             defaultValue={team?.identifier}
+            error={errorOn("identifier")}
             required
             maxLength={64}
             pattern="[a-z0-9]+(-[a-z0-9]+)*"

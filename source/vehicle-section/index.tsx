@@ -17,7 +17,7 @@ const readVehicle = (form: FormData, vehicle: Vehicle | undefined): Vehicle => (
 
 /**
  * The Vehicles section: each vehicle's name and plate, Add Vehicle first, then Edit and Delete (a vehicle that had
- * visits is retired instead, and shown so, without Edit).
+ * visits is retired instead, and shown so, without Edit). A plate another vehicle has shows on Plate.
  *
  * @example
  * <VehicleSection locale="en" vehicles={vehicles} onCreate={create} onUpdate={update} onDelete={remove} />
@@ -47,12 +47,14 @@ export function VehicleSection({
         </>
       )}
       editable={(vehicle) => !vehicle.retired}
-      fields={(vehicle) => (
+      refusalField={(reason) => (reason === "plate-taken" ? "plate" : null)}
+      fields={(vehicle, errorOn) => (
         <>
           <TextField
             label={say(SCHEDULE_WORDS.vehicle.name, locale)}
             name="name"
             defaultValue={vehicle?.name}
+            error={errorOn("name")}
             required
             maxLength={VEHICLE_NAME_MAXIMUM_LENGTH}
           />
@@ -60,6 +62,7 @@ export function VehicleSection({
             label={say(SCHEDULE_WORDS.vehicle.plate, locale)}
             name="plate"
             defaultValue={vehicle?.plate}
+            error={errorOn("plate")}
             required
             maxLength={20}
           />

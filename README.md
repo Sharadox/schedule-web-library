@@ -205,7 +205,9 @@ slotsOffered, suggestSlots?, onConfirm?, onFinish?, onCancel?, onOfferSlots?, on
 - **`team-section`** `TeamSection`, **`vehicle-section`** `VehicleSection`, **`absence-section`** `AbsenceSection`,
   built on **`resource-list`** `ResourceList` (Add first, in a row of its own before the list, unless `addable` is
   false; Edit in place, Delete, optimistic; the form stays open while the server answers, Save showing its loader,
-  and closes once done; refused, it stays as typed). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
+  and closes once done; refused, it stays as typed, the refusal in a notification and on the field it is about:
+  `refusalField(reason)` names it, and `fields(item, errorOn)` passes `errorOn(name)` as that field's `error`; a
+  plate another vehicle has shows on Plate, an identifier another team has on Identifier). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
   optional: Add Team, Edit and Delete show only when given. Each takes `hideTitle`, for a page whose section heading
   already names it: the card then has no title of its own.
 - **`schedule-words`** `SCHEDULE_WORDS`, `say`, `explainScheduleRefusal`, `stateWords`, `calendarWords`,
