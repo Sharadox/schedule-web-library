@@ -4,7 +4,7 @@ What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
 ## 0.2.8
 
-Uses interface-web-library 0.5.6-development.63 (NumberField sends pasted and filled-in numbers at once), so every library of the platform installs one copy of it.
+Uses interface-web-library 0.5.7-development.66 (NumberField sends pasted and filled-in numbers at once; Select never wider than its box), so every library of the platform installs one copy of it.
 
 ## 0.2.7
 
