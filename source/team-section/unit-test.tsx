@@ -133,3 +133,18 @@ test("a refused add or edit keeps its form open as typed, Save waiting while the
   expect(onUpdate).toHaveBeenCalled();
   expect((screen.getByRole("textbox", { name: "Identifier" }) as HTMLInputElement).value).toBe("drivers");
 });
+
+test("an identifier another team has shows on the Identifier field and as a notification", async () => {
+  const onCreate = vi.fn(async () => ({ reason: "identifier-taken" }) as { reason: string } | null);
+  render(list({ onCreate }));
+  fireEvent.click(screen.getByRole("button", { name: "Add Team" }));
+  const identifier = screen.getByRole("textbox", { name: "Identifier" });
+  fireEvent.change(identifier, { target: { value: "fitters-2" } });
+  await act(async () => fireEvent.submit(identifier.closest("form")!));
+  expect(identifier.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getAllByText("Another team has that identifier.")).toHaveLength(2);
+  // A refusal about no one field marks none.
+  onCreate.mockImplementation(async () => ({ reason: "team-in-use" }));
+  await act(async () => fireEvent.submit(identifier.closest("form")!));
+  expect(identifier.getAttribute("aria-invalid")).toBeNull();
+});
