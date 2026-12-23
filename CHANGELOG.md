@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.10
+
+The appointment card's dialogs (Cancel Visit, Offer Slots, Set Time) wrap their buttons on a narrow screen instead of overflowing the dialog.
+
 ## 0.2.9
 
 Teams, vehicles and absences: Add and Edit keep their form open while the server answers (Save shows its loader); a refused one stays as typed instead of closing and losing it.
