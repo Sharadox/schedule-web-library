@@ -100,3 +100,8 @@ test("Add Team comes before the teams, in a row of its own, never beside them", 
   expect(button.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(button.closest(".tools")).toBeTruthy();
 });
+
+test("hideTitle: under a section heading that already says it, the card has no title of its own", async () => {
+  await act(async () => render(list({ hideTitle: true })));
+  expect(screen.queryByRole("heading", { name: "Teams" })).toBeNull();
+});

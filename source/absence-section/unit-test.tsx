@@ -64,3 +64,8 @@ test("with nobody to choose, the person starts empty", () => {
   fireEvent.click(screen.getByRole("button", { name: "Add Absence" }));
   expect(screen.getByRole("combobox", { name: "Person" })).toBeTruthy();
 });
+
+test("hideTitle: under a section heading that already says it, the card has no title of its own", async () => {
+  await act(async () => render(list({ hideTitle: true })));
+  expect(screen.queryByRole("heading", { name: "Absences" })).toBeNull();
+});

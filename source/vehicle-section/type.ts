@@ -9,4 +9,6 @@ export interface VehicleSectionProperties {
   onCreate: (vehicle: { name: string; plate: string }) => Promise<ScreenAnswer>;
   onUpdate: (vehicle: { vehicleId: string; name: string; plate: string }) => Promise<ScreenAnswer>;
   onDelete: (vehicleId: string) => Promise<ScreenAnswer>;
+  /** Draws the card without its own title, for a page whose section heading already says it. */
+  hideTitle?: boolean;
 }

@@ -205,7 +205,8 @@ slotsOffered, suggestSlots?, onConfirm?, onFinish?, onCancel?, onOfferSlots?, on
 - **`team-section`** `TeamSection`, **`vehicle-section`** `VehicleSection`, **`absence-section`** `AbsenceSection`,
   built on **`resource-list`** `ResourceList` (Add first, in a row of its own before the list, unless `addable` is
   false; Edit in place, Delete, optimistic). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
-  optional: Add Team, Edit and Delete show only when given.
+  optional: Add Team, Edit and Delete show only when given. Each takes `hideTitle`, for a page whose section heading
+  already names it: the card then has no title of its own.
 - **`schedule-words`** `SCHEDULE_WORDS`, `say`, `explainScheduleRefusal`, `stateWords`, `calendarWords`,
   `dateFieldWords`, `dateRangeWords`; **`appointment-tone`** `APPOINTMENT_TONE`; **`time-span-format`**
   `formatTimeSpan`, `INTL_LOCALE`; **`local-moment`** `toLocalMoment`, `fromLocalMoment`.

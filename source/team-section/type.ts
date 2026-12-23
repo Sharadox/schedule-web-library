@@ -16,4 +16,6 @@ export interface TeamSectionProperties {
   onUpdate?: (team: { teamId: string; identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>;
   /** Deletes a team; without it there is no Delete. */
   onDelete?: (teamId: string) => Promise<ScreenAnswer>;
+  /** Draws the card without its own title, for a page whose section heading already says it. */
+  hideTitle?: boolean;
 }

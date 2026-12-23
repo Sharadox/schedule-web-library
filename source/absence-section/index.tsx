@@ -30,6 +30,7 @@ export function AbsenceSection({
   onCreate,
   onUpdate,
   onDelete,
+  hideTitle,
 }: AbsenceSectionProperties) {
   const name = (id: string) => people.find((person) => person.id === id)?.label ?? id;
   const days = new Intl.DateTimeFormat(INTL_LOCALE[locale], {
@@ -42,7 +43,7 @@ export function AbsenceSection({
   return (
     <ResourceList<Absence>
       locale={locale}
-      title={say(SCHEDULE_WORDS.absence.absences, locale)}
+      title={hideTitle ? undefined : say(SCHEDULE_WORDS.absence.absences, locale)}
       addLabel={say(SCHEDULE_WORDS.absence.add, locale)}
       emptyTitle={say(SCHEDULE_WORDS.absence.noAbsences, locale)}
       emptyText={say(SCHEDULE_WORDS.absence.noAbsencesText, locale)}
