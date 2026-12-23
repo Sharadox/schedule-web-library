@@ -22,6 +22,7 @@ export const SCHEDULE_WORDS = {
     deleted: { en: "Deleted.", pt: "Eliminado." },
     failed: { en: "That didn't work. Please try again.", pt: "Não resultou. Tente novamente." },
     loading: { en: "Loading…", pt: "A carregar…" },
+    saving: { en: "Saving…", pt: "A guardar…" },
     all: { en: "All", pt: "Todos" },
     none: { en: "None", pt: "Nenhum" },
   },

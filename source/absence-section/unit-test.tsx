@@ -69,3 +69,13 @@ test("hideTitle: under a section heading that already says it, the card has no t
   await act(async () => render(list({ hideTitle: true })));
   expect(screen.queryByRole("heading", { name: "Absences" })).toBeNull();
 });
+
+test("a refused absence keeps its form open as chosen", async () => {
+  const onUpdate = vi.fn(async () => ({ reason: "absence-overlap" }) as { reason: string } | null);
+  render(list({ onUpdate }));
+  fireEvent.click(within(screen.getByText("24 Dec 2027").closest("li")!).getByRole("button", { name: "Edit" }));
+  const editing = document.querySelector<HTMLInputElement>('input[name="days-start"]')!.closest("form")!;
+  await act(async () => fireEvent.submit(editing));
+  expect(onUpdate).toHaveBeenCalled();
+  expect(document.querySelector('input[name="days-start"]')).toBeTruthy();
+});
