@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.9
+
+Teams, vehicles and absences: Add and Edit keep their form open while the server answers (Save shows its loader); a refused one stays as typed instead of closing and losing it.
+
 ## 0.2.8
 
 Uses interface-web-library 0.5.7-development.66 (NumberField sends pasted and filled-in numbers at once; Select never wider than its box), so every library of the platform installs one copy of it.

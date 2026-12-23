@@ -54,3 +54,13 @@ test("hideTitle: under a section heading that already says it, the card has no t
   await act(async () => render(list({ hideTitle: true })));
   expect(screen.queryByRole("heading", { name: "Viaturas" })).toBeNull();
 });
+
+test("a refused vehicle keeps its form open as typed", async () => {
+  const onCreate = vi.fn(async () => ({ reason: "plate-taken" }) as { reason: string } | null);
+  render(list({ onCreate }));
+  fireEvent.click(screen.getByRole("button", { name: "Adicionar Viatura" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Nome" }), { target: { value: "Camião" } });
+  await act(async () => fireEvent.submit(screen.getByRole("textbox", { name: "Nome" }).closest("form")!));
+  expect(onCreate).toHaveBeenCalled();
+  expect((screen.getByRole("textbox", { name: "Nome" }) as HTMLInputElement).value).toBe("Camião");
+});

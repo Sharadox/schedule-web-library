@@ -40,6 +40,8 @@ function ListView<Item>(properties: Shown<Item>) {
   const list = useOptimisticList(items ?? [], identify);
   // The form open: "" to add, an item's id to edit it, null for none.
   const [editing, setEditing] = useState<string | null>(null);
+  // The server answering Save: the form stays open, waiting, and closes only once it is done.
+  const [saving, setSaving] = useState(false);
   const editable = properties.editable ?? (() => true);
 
   const form = (item: Item | undefined) => (
@@ -48,12 +50,14 @@ function ListView<Item>(properties: Shown<Item>) {
       onSubmit={async (event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
-        setEditing(null);
         const shown = readItem(data, item);
         const save = () =>
           run(() => onSave(data, item), say(item ? SCHEDULE_WORDS.common.saved : SCHEDULE_WORDS.common.added, locale));
-        if (item) await save();
-        else await list.add(shown, save);
+        setSaving(true);
+        const done = item ? await save() : await list.add(shown, save);
+        setSaving(false);
+        // Done, the form closes; refused, it stays as typed (the notification says why).
+        setEditing((open) => (done ? null : open));
       }}
     >
       {fields(item)}
@@ -61,7 +65,7 @@ function ListView<Item>(properties: Shown<Item>) {
         <Button type="button" look="plain" onClick={() => setEditing(null)}>
           {say(SCHEDULE_WORDS.common.cancel, locale)}
         </Button>
-        <Button type="submit" look="primary">
+        <Button type="submit" look="primary" pending={saving} pendingLabel={say(SCHEDULE_WORDS.common.saving, locale)}>
           {say(SCHEDULE_WORDS.common.save, locale)}
         </Button>
       </div>

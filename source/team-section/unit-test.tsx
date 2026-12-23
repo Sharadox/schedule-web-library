@@ -105,3 +105,31 @@ test("hideTitle: under a section heading that already says it, the card has no t
   await act(async () => render(list({ hideTitle: true })));
   expect(screen.queryByRole("heading", { name: "Teams" })).toBeNull();
 });
+
+test("a refused add or edit keeps its form open as typed, Save waiting while the server answers", async () => {
+  let answer: (value: { reason: string } | null) => void = () => {};
+  const onCreate = vi.fn(() => new Promise<{ reason: string } | null>((resolve) => (answer = resolve)));
+  const onUpdate = vi.fn(async () => ({ reason: "identifier-taken" }) as { reason: string } | null);
+  render(list({ onCreate, onUpdate }));
+  fireEvent.click(screen.getByRole("button", { name: "Add Team" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Identifier" }), { target: { value: "sewers" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Rui" }));
+  await act(async () => fireEvent.submit(screen.getByRole("textbox", { name: "Identifier" }).closest("form")!));
+  // Shown at once, the form waiting.
+  expect(screen.getByText("sewers")).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Identifier" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
+  await act(async () => answer({ reason: "identifier-taken" }));
+  expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+  const identifier = screen.getByRole("textbox", { name: "Identifier" }) as HTMLInputElement;
+  expect(identifier.value).toBe("sewers");
+  expect((screen.getByRole("checkbox", { name: "Rui" }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByText("sewers")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]!);
+  const edited = screen.getByRole("textbox", { name: "Identifier" }) as HTMLInputElement;
+  fireEvent.change(edited, { target: { value: "drivers" } });
+  await act(async () => fireEvent.submit(edited.closest("form")!));
+  expect(onUpdate).toHaveBeenCalled();
+  expect((screen.getByRole("textbox", { name: "Identifier" }) as HTMLInputElement).value).toBe("drivers");
+});

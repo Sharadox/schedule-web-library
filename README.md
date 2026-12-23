@@ -204,7 +204,8 @@ slotsOffered, suggestSlots?, onConfirm?, onFinish?, onCancel?, onOfferSlots?, on
   long for a narrow screen wraps onto two lines (it fits 320 px).
 - **`team-section`** `TeamSection`, **`vehicle-section`** `VehicleSection`, **`absence-section`** `AbsenceSection`,
   built on **`resource-list`** `ResourceList` (Add first, in a row of its own before the list, unless `addable` is
-  false; Edit in place, Delete, optimistic). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
+  false; Edit in place, Delete, optimistic; the form stays open while the server answers, Save showing its loader,
+  and closes once done; refused, it stays as typed). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
   optional: Add Team, Edit and Delete show only when given. Each takes `hideTitle`, for a page whose section heading
   already names it: the card then has no title of its own.
 - **`schedule-words`** `SCHEDULE_WORDS`, `say`, `explainScheduleRefusal`, `stateWords`, `calendarWords`,
