@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.12
+
+Built with interface-web-library 0.5.8-development.69.
+
 ## 0.2.11
 
 A refused vehicle or team shows on the field it is about (a plate another vehicle has on Plate, an identifier another team has on Identifier) and as a notification.
