@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.13
+
+interface-web-library 0.5.9: notifications above dialogs.
+
 ## 0.2.12
 
 Built with interface-web-library 0.5.8-development.69.
