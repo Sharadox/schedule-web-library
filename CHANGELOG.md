@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.15
+
+One copy of each library: interface 0.5.11-development.80.
+
 ## 0.2.14
 
 Titled cards and sections say what they are, in plain words (English and Portuguese); interface 0.5.10.
