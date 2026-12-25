@@ -34,6 +34,7 @@ export function VehicleSection({
     <ResourceList<Vehicle>
       locale={locale}
       title={hideTitle ? undefined : say(SCHEDULE_WORDS.vehicle.vehicles, locale)}
+      description={hideTitle ? undefined : say(SCHEDULE_WORDS.vehicle.vehiclesText, locale)}
       addLabel={say(SCHEDULE_WORDS.vehicle.add, locale)}
       emptyTitle={say(SCHEDULE_WORDS.vehicle.noVehicles, locale)}
       emptyText={say(SCHEDULE_WORDS.vehicle.noVehiclesText, locale)}

@@ -75,6 +75,10 @@ export const SCHEDULE_WORDS = {
   },
   team: {
     teams: { en: "Teams", pt: "Equipas" },
+    teamsText: {
+      en: "Groups of people who go out together to do the work. A visit can be booked for a whole team.",
+      pt: "Grupos de pessoas que saem juntas para fazer o trabalho. Uma visita pode ser marcada para uma equipa inteira.",
+    },
     add: { en: "Add Team", pt: "Adicionar Equipa" },
     identifier: { en: "Identifier", pt: "Identificador" },
     identifierHint: { en: "Lowercase words joined by hyphens.", pt: "Palavras em minúsculas unidas por hífenes." },
@@ -88,6 +92,10 @@ export const SCHEDULE_WORDS = {
   },
   vehicle: {
     vehicles: { en: "Vehicles", pt: "Viaturas" },
+    vehiclesText: {
+      en: "The vans and cars used for visits. A vehicle booked for one visit can't be booked for another at the same time.",
+      pt: "As carrinhas e carros usados nas visitas. Uma viatura marcada para uma visita não pode ser marcada para outra à mesma hora.",
+    },
     add: { en: "Add Vehicle", pt: "Adicionar Viatura" },
     name: { en: "Name", pt: "Nome" },
     plate: { en: "Plate", pt: "Matrícula" },
@@ -101,6 +109,10 @@ export const SCHEDULE_WORDS = {
   },
   absence: {
     absences: { en: "Absences", pt: "Ausências" },
+    absencesText: {
+      en: "Days when someone is away, such as holidays or illness. No visit is booked for them on those days.",
+      pt: "Dias em que alguém está ausente, como férias ou doença. Nesses dias não lhe é marcada nenhuma visita.",
+    },
     add: { en: "Add Absence", pt: "Adicionar Ausência" },
     person: { en: "Person", pt: "Pessoa" },
     days: { en: "Days", pt: "Dias" },

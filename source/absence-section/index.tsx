@@ -44,6 +44,7 @@ export function AbsenceSection({
     <ResourceList<Absence>
       locale={locale}
       title={hideTitle ? undefined : say(SCHEDULE_WORDS.absence.absences, locale)}
+      description={hideTitle ? undefined : say(SCHEDULE_WORDS.absence.absencesText, locale)}
       addLabel={say(SCHEDULE_WORDS.absence.add, locale)}
       emptyTitle={say(SCHEDULE_WORDS.absence.noAbsences, locale)}
       emptyText={say(SCHEDULE_WORDS.absence.noAbsencesText, locale)}

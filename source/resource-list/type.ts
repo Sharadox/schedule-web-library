@@ -6,6 +6,8 @@ export interface ResourceListProperties<Item> {
   locale: ScheduleLocale;
   /** The card's title ("Teams"); none under a section heading that already says it. */
   title: string | undefined;
+  /** What the list holds and what it is for, under its title, in plain words (undefined with no title). */
+  description: ReactNode;
   /** The Add button ("Add Team"). */
   addLabel: string;
   /** What shows while there are none. */

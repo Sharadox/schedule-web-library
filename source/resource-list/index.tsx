@@ -18,6 +18,7 @@ function ListView<Item>(properties: Shown<Item>) {
   const {
     locale,
     title,
+    description,
     addLabel,
     emptyTitle,
     emptyText,
@@ -94,7 +95,7 @@ function ListView<Item>(properties: Shown<Item>) {
     </Button>
   );
   return (
-    <Card title={title}>
+    <Card title={title} description={description}>
       {add && <div className={styles.tools}>{add}</div>}
       {editing === "" && form(undefined)}
       {items === undefined ? (
@@ -154,7 +155,7 @@ function LoadedList<Item>({ items, ...properties }: ResourceListProperties<Item>
  * shows with a skeleton and Add disabled.
  *
  * @example
- * <ResourceList locale="en" title="Vehicles" addLabel="Add Vehicle" items={vehicles} identify={(vehicle) => vehicle.id} … />
+ * <ResourceList locale="en" title="Vehicles" description="The vans used for visits." addLabel="Add Vehicle" items={vehicles} identify={(vehicle) => vehicle.id} … />
  */
 export function ResourceList<Item>(properties: ResourceListProperties<Item>) {
   return (

@@ -33,7 +33,7 @@ function PickerView({ locale, timeZone, appointment, title, onChoose }: Shown) {
     const state = confirmed ? "confirmed" : appointment.state;
     const slot = appointment.slots.find(({ id }) => id === chosen);
     return (
-      <Card title={title}>
+      <Card title={title} description={null}>
         <div className={styles.picker}>
           <StatusBadge tone={APPOINTMENT_TONE[state]}>{stateWords(state, locale)}</StatusBadge>
           <p>{formatTimeSpan(slot ?? appointment, locale, timeZone)}</p>
