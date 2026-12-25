@@ -1,6 +1,6 @@
 {
   "name": "@sharadox/schedule-web-library",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "description": "Scheduling for web applications: appointments at a time and an address, teams and their members, vehicles, offered time slots with the client's choice, and conflicts.",
   "private": false,
   "license": "SEE LICENSE IN LICENSE.md",
@@ -72,7 +72,7 @@
   },
   "dependencies": {
     "@sharadox/database-web-library": "0.8.1-development.60",
-    "@sharadox/interface-web-library": "0.5.11-development.80",
+    "@sharadox/interface-web-library": "0.5.12-development.89",
     "@sharadox/time-web-library": "0.5.1-development.68",
     "kysely": "^0.28.21",
     "zod": "^4.6.7"
