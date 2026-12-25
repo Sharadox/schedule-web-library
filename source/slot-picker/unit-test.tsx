@@ -70,3 +70,13 @@ test("without slots, says new times will come; a visit not waiting shows its sta
   expect(screen.getByText("Canceled")).toBeTruthy();
   expect(screen.getByText("Mon, 29 Mar 2027, 09:00–11:00")).toBeTruthy();
 });
+
+test("a time's words never wrap inside a part: on a narrow screen it breaks only between its day, date and hours", async () => {
+  await act(async () => render(picker({ appointment: Promise.resolve(visit()) })));
+  const monday = screen.getByRole("button", { name: "Mon, 29 Mar 2027, 09:00–11:00" });
+  expect([...monday.querySelectorAll("[data-slot-part]")].map((part) => part.textContent)).toEqual([
+    "Mon, ",
+    "29 Mar 2027, ",
+    "09:00–11:00",
+  ]);
+});

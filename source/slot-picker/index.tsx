@@ -66,7 +66,15 @@ function PickerView({ locale, timeZone, appointment, title, onChoose }: Shown) {
                 disabled={pending}
                 onClick={() => setChosen(slot.id)}
               >
-                {formatTimeSpan(slot, locale, timeZone)}
+                <span className={styles.time}>
+                  {formatTimeSpan(slot, locale, timeZone)
+                    .split(/(?<=, )/)
+                    .map((part, index) => (
+                      <span key={index} data-slot-part="">
+                        {part}
+                      </span>
+                    ))}
+                </span>
               </Button>
             ))}
           </div>
