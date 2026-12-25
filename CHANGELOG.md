@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/schedule-web-library`, newest first.
 
+## 0.2.18
+
+A visit's times never break a word inside: on a narrow screen a time goes onto two lines only between its day, date and hours.
+
 ## 0.2.17
 
 interface-web-library 0.5.13: on a phone a card's buttons share the row even when drawn wide.
