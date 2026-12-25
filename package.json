@@ -1,6 +1,6 @@
 {
   "name": "@sharadox/schedule-web-library",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "description": "Scheduling for web applications: appointments at a time and an address, teams and their members, vehicles, offered time slots with the client's choice, and conflicts.",
   "private": false,
   "license": "SEE LICENSE IN LICENSE.md",
