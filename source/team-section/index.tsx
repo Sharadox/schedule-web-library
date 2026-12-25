@@ -37,6 +37,7 @@ export function TeamSection({
     <ResourceList<Team>
       locale={locale}
       title={hideTitle ? undefined : say(SCHEDULE_WORDS.team.teams, locale)}
+      description={hideTitle ? undefined : say(SCHEDULE_WORDS.team.teamsText, locale)}
       addLabel={say(SCHEDULE_WORDS.team.add, locale)}
       emptyTitle={say(SCHEDULE_WORDS.team.noTeams, locale)}
       emptyText={say(SCHEDULE_WORDS.team.noTeamsText, locale)}

@@ -99,7 +99,7 @@ function CardView(properties: Shown) {
     : durationMinutes;
 
   return (
-    <Card title={title}>
+    <Card title={title} description={null}>
       <div className={styles.appointment} aria-busy={pending || appointment === undefined || undefined}>
         {appointment ? (
           <StatusBadge tone={APPOINTMENT_TONE[state!]}>{stateWords(state!, locale)}</StatusBadge>
