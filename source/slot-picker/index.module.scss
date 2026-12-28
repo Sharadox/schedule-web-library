@@ -1,0 +1,40 @@
+@use "style/schedule" as *;
+
+.picker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  p {
+    margin: 0;
+    color: $text;
+  }
+}
+/*
+ * One button per time, as wide as the card. A time too long for a narrow screen goes onto two lines only between its
+ * parts (its day, date and hours), each kept whole: never a word broken off inside one.
+ */
+.slots {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  > button {
+    max-width: 100%;
+    height: auto;
+    padding-block: 8px;
+  }
+}
+.time {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.25em;
+  [data-slot-part] {
+    white-space: nowrap;
+  }
+}

@@ -1,0 +1,16 @@
+@use "style/schedule" as *;
+
+.members {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  legend {
+    margin-bottom: 8px;
+    color: $soft;
+    font-size: $label-size;
+  }
+}
