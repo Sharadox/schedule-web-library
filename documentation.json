@@ -1,0 +1,3507 @@
+{
+  "name": "@sharadox/schedule-web-library",
+  "description": "Scheduling for web applications: appointments at a time and an address, teams and their members, vehicles, offered time slots with the client's choice, and conflicts.",
+  "homepage": "https://sharadox.com/en/documentation/schedule-web-library",
+  "install": "pnpm add @sharadox/schedule-web-library",
+  "guide": "Scheduling for web applications: appointments (collections, deliveries, installations: visits) at a time and an\naddress, booking teams, people and vehicles; conflicts between them, absences and working hours; time slots offered to\nthe client, who chooses one; the calendar screens; and calendar files (`.ics`, RFC 5545) for confirmations.\n\n- **Generic:** nothing names a company. The company's rules are a `ScheduleConfiguration` (time zone, workdays,\n  working hours, slot length, slots offered), read on its wall clock, the nights the clocks change included.\n- **The Database rules:** Postgres tables built with `@sharadox/database-web-library`'s helpers: UUIDv7 ids, the audit\n  columns on every table, presence tables for an appointment's facts (`appointment_tentative`, `appointment_confirmed`,\n  `appointment_done`, `appointment_canceled`), triggers refusing impossible states and overlapping bookings.\n- **No other domain library:** an appointment's address is party-web-library's `address` row, named by id only\n  (`SCHEDULE_OUTSIDE_REFERENCES`); the application composing both adds the foreign key. Reminders and emails are the\n  application's: every change calls the injected `onEvent` in its own transaction (`appointmentReminderTime` says when\n  the reminder is due), so this library depends on neither reminder-web-library nor email-web-library.\n- **Agent-first:** every action is a declared operation (`createScheduleOperations`) with zod schemas.\n- **Screens:** the calendar, an appointment's card with its actions, Set Time, Offer Slots, the client's slot picker,\n  and the Teams, Vehicles and Absences sections, in English and Portuguese, made of `@sharadox/interface-web-library`'s\n  pieces.\n\n## Configuration\n\nWhere the tables go and what they reference is given to `migrateSchedule`:\n\n| Option         | Default                       | Meaning                                                                    |\n| -------------- | ----------------------------- | -------------------------------------------------------------------------- |\n| `schema`       | `platform`                    | The schema of the tables (made when missing)                               |\n| `accountTable` | `account.account`             | The accounts' table: team members, people booked and absences reference it |\n| `actorTable`   | `account.application_account` | Whoever acts, which the audit columns `created_by`… reference              |\n\nGive the same options every time: the migrations are checksummed and recorded in `<schema>.schedule_migration`. Who\nacts is the transaction setting `<schema>.actor` (account-web-library's `asActor` sets it); unset means a system job.\nThe functions run with the schema first in the connection's search path (`createDatabase({ schema: \"platform\" })`).\n\nThe appointment functions take `ScheduleOptions`:\n\n```ts\nconst options: ScheduleOptions = {\n  configuration: {\n    timeZone: \"Europe/Lisbon\",\n    workdays: [\"monday\", \"tuesday\", \"wednesday\", \"thursday\", \"friday\"],\n    hours: [\"09:00\", \"18:00\"],\n    slotMinutes: 120,\n    slotsOffered: 3,\n  },\n  now: () => new Date(), // the clock (inject one in tests)\n  onEvent: async ({ name, appointment }, transaction) => {\n    // \"appointment-confirmed\": email the confirmation with writeCalendarFile, plan the reminder…\n  },\n};\n```\n\n## Example\n\n```ts\nimport { migrateSchedule } from \"@sharadox/schedule-web-library/schedule-migrate\";\nimport { createAppointment } from \"@sharadox/schedule-web-library/appointment-create\";\nimport { suggestSlots } from \"@sharadox/schedule-web-library/slot-suggest\";\nimport { offerAppointmentSlots } from \"@sharadox/schedule-web-library/appointment-slot-offer\";\nimport { chooseAppointmentSlot } from \"@sharadox/schedule-web-library/appointment-slot-choose\";\n\nawait migrateSchedule(database); // a deploy step\n\n// Logistics offers three free times for the fitters and the van; the client picks one.\nconst resources = { teamIds: [fitters], vehicleIds: [van] };\nconst slots = await suggestSlots(database, resources, options);\nconst visit = await createAppointment(database, { addressId, slots, ...resources }, options); // tentative\nawait chooseAppointmentSlot(database, { appointmentId: visit.id, slotId: visit.slots[1]!.id }, options); // confirmed\n```\n\n## States\n\n`tentative` (slots offered, nothing booked) → `confirmed` (the client chose a slot); or `planned` (a time set by\nstaff) → `confirmed` (`confirmAppointment`); then `done` (`finishAppointment`), or `canceled` at any point before.\nMoving a confirmed appointment takes its confirmation back (`planned` again); setting the time of a tentative one ends\nthe wait. Only booked appointments (neither tentative nor canceled) can conflict.\n\n## Tables\n\nAll in the schema given, each with `id` (UUIDv7) and `created_at`, `created_by`, `last_updated_at`, `last_updated_by`.\n\n| Table                     | Columns                                                        | Rule                                                                     |\n| ------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------ |\n| `team`                    | `identifier` (kebab-case, unique on `lower`)                   | Its words come from the application                                      |\n| `team_member`             | `team_id`, `account_id` → `accountTable` (unique pair)         |                                                                          |\n| `vehicle`                 | `name` (1–100), `plate` (capitals, unique)                     |                                                                          |\n| `vehicle_retired`         | `vehicle_id` (unique)                                          | Kept for its history, booked no more                                     |\n| `appointment`             | `starts_at`, `ends_at` (after it, within a week), `address_id` | `address_id` keyed by the application (`RESTRICT`)                       |\n| `appointment_team`        | `appointment_id`, `team_id` **RESTRICT**                       | No two booked appointments overlap on a team (checked at commit)         |\n| `appointment_person`      | `appointment_id`, `account_id`                                 | Nor on a person, named or a member of a booked team                      |\n| `appointment_vehicle`     | `appointment_id`, `vehicle_id` **RESTRICT**                    | Nor on a vehicle                                                         |\n| `appointment_tentative`   | `appointment_id` (unique)                                      | Has slots; never with `appointment_confirmed`                            |\n| `appointment_slot`        | `appointment_id`, `starts_at`, `ends_at`                       | Offered only while tentative; one per start                              |\n| `appointment_slot_chosen` | `appointment_slot_id` (unique), `appointment_id` (unique)      | Copies the slot's time onto the appointment and ends the tentative state |\n| `appointment_confirmed`   | `appointment_id` (unique)                                      |                                                                          |\n| `appointment_canceled`    | `appointment_id` (unique), `reason_text` (1–2,000)             | Never with `appointment_done`                                            |\n| `appointment_done`        | `appointment_id` (unique)                                      | Only once confirmed                                                      |\n| `absence`                 | `account_id`, `starts_on`, `ends_on` (days, inclusive)         | A conflict on those days (the company's time zone)                       |\n\n## API\n\nEach export has its own entry point (`@sharadox/schedule-web-library/<name>`). Functions take a\n`Kysely<ScheduleDatabase>` and throw `ScheduleRefusal` (with a `reason`, and for `appointment-conflict` the\n`conflicts`) when they refuse; anything else thrown is a crash. Each runs in the caller's transaction when given one.\n\n### Database\n\n- **`schedule-migration`** `createScheduleMigrations(options?)` → `Migration[]`; `SCHEDULE_MIGRATION_TABLE`\n  (`schedule_migration`); `SCHEDULE_TABLES`; `SCHEDULE_OUTSIDE_REFERENCES`. Type `ScheduleMigrationOptions`.\n- **`schedule-migrate`** `migrateSchedule(database, options?)` → names applied (schema made when missing, behind a lock).\n- **`schedule-database`** (types) `ScheduleDatabase` and each table's row type.\n- **`test-schedule-database`** `createTestScheduleDatabase()` → `{ database, close, createAccount, createActor,\ndeleteAccount }`: PGlite in memory with the tables in `platform` and stand-ins for the account tables.\n- **`test-schedule-configuration`** `TEST_SCHEDULE_CONFIGURATION`: Lisbon, Monday to Friday 09:00–18:00, three\n  2-hour slots.\n\n### Appointments\n\n- **`appointment-create`** `createAppointment(database, input, options)` → `Appointment`: with `startsAt`/`endsAt`\n  (planned) or `slots` (tentative). Refusals: `time-invalid`, `slots-invalid`, `time-past`, `appointment-conflict`,\n  `team-missing`, `vehicle-missing`, `account-missing`. `outsideWorkingHours: true` books outside working hours.\n- **`appointment-update`** `updateAppointment(database, update, options)`: time, address, teams, people, vehicles.\n  Refusals: `appointment-missing`, `appointment-closed`, and create's.\n- **`appointment-slot-offer`** `offerAppointmentSlots(database, { appointmentId, slots, outsideWorkingHours? }, options)`;\n  `writeSlots` (in a transaction). Refusals: `slots-invalid`, `time-past`, `appointment-conflict`, `appointment-closed`.\n- **`appointment-slot-choose`** `chooseAppointmentSlot(database, { appointmentId, slotId }, options)`. Refusals:\n  `appointment-not-tentative`, `slot-missing`, `time-past`, `appointment-conflict`, `appointment-closed`.\n- **`appointment-confirm`** `confirmAppointment(database, id, options)` (`appointment-tentative`,\n  `appointment-confirmed`); **`appointment-finish`** `finishAppointment(database, id, options)`\n  (`appointment-not-confirmed`); **`appointment-cancel`** `cancelAppointment(database, { appointmentId, reason },\noptions)` (`reason-invalid`); each also `appointment-missing`, `appointment-closed`.\n- **`appointment-read`** `readAppointment(database, id)` → `Appointment | null`; **`appointment-list`**\n  `listAppointments(database, { from, to, teamIds?, accountIds?, vehicleIds?, states? })` (at most 62 days);\n  **`appointment-select`** `selectAppointments(database, filter)`.\n- **`conflict-find`** `findConflicts(database, { startsAt, endsAt, teamIds?, accountIds?, vehicleIds?,\nexceptAppointmentId?, workingHours? }, configuration)` → `Conflict[]` (`team`, `person`, `vehicle`, `absence`,\n  `vehicle-retired`, `working-hours`).\n- **`slot-suggest`** `suggestSlots(database, { teamIds?, accountIds?, vehicleIds?, durationMinutes?, count?, from?,\ndays?, exceptAppointmentId? }, options)` → free `TimeSpan[]`, stepping the wall clock by `slotMinutes`.\n- **`working-hours`** `isWithinWorkingHours(span, configuration)`, `workingDay(date, configuration)`.\n- **`appointment-reminder-time`** `appointmentReminderTime(appointment, hoursBefore, now)` → `Date | null`.\n- **`appointment-write`** `checkSpan`, `writeResources`, `refuseConflicts`, `settle`, `lockAppointment`, `announce`:\n  what the functions above share.\n\n### Teams, vehicles, absences\n\n- **`team-create`** `createTeam(database, { identifier, memberIds? })`; **`team-update`** `updateTeam(database, {\nteamId, identifier?, memberIds? })`; **`team-delete`** `deleteTeam(database, teamId)` (`team-in-use`);\n  **`team-list`** `listTeams(database)`; **`team-write`** `checkTeamIdentifier`, `writeTeamMembers`.\n- **`vehicle-create`**, **`vehicle-update`** (`plate-taken`, `vehicle-invalid`), **`vehicle-delete`**\n  `deleteVehicle(database, id)` → `{ outcome: \"deleted\" | \"retired\" }`, **`vehicle-list`** `listVehicles(database, {\nincludeRetired? })`, **`vehicle-normalize`** `normalizeVehicle`.\n- **`absence-create`**, **`absence-update`**, **`absence-delete`**, **`absence-list`** `listAbsences(database, {\naccountIds?, from?, to? })`, **`absence-check`** `checkAbsenceDays`.\n\n### Calendar files\n\n- **`calendar-file-write`** `writeCalendarFile({ events, method?, productIdentifier, now })` → RFC 5545 text (CRLF,\n  folded at 75 octets, UTC times). Types `CalendarFile`, `CalendarFileEvent`.\n- **`appointment-calendar-event`** `appointmentCalendarEvent(appointment, { domain, summary, description?, location?,\nurl?, organizer? })` → its event (`UID` `<id>@<domain>`, `SEQUENCE` the appointment's, `STATUS` by state).\n\n### Values\n\n- **`schedule`** `APPOINTMENT_STATES`, `WEEKDAYS`, `APPOINTMENT_SLOT_MAXIMUM` (10), `CANCEL_REASON_MAXIMUM_LENGTH`,\n  `VEHICLE_NAME_MAXIMUM_LENGTH`; types `Appointment`, `AppointmentSlot`, `AppointmentState`, `Team`, `Vehicle`,\n  `Absence`, `TimeSpan`, `ScheduleConfiguration`, `ScheduleOptions`, `ScheduleEvent`, `ScheduleResources`, `Conflict`.\n- **`schedule-refusal`** `ScheduleRefusal`, `isScheduleRefusal`; type `ScheduleRefusalReason`.\n\nDatabase errors are read with database-web-library's `database-error-code`.\n\n### Operations (agent-first)\n\n**`schedule-operation`** `createScheduleOperations(options)` → `appointment-list`, `appointment-read`,\n`appointment-create`, `appointment-update`, `appointment-slot-suggest`, `appointment-slot-offer`,\n`appointment-slot-choose`, `appointment-confirm`, `appointment-cancel`, `appointment-finish`,\n`appointment-conflict-list`, `team-*`, `vehicle-*`, `absence-*` (`list`, `create`, `update`, `delete`), each `{ name,\nway, description, input, output, run(database, input) }` (zod; instants as ISO text with their offset). The\napplication's registry serves each at `/api/<object>/<verb>`, checks the Action it chooses in the operation's `way`,\nand answers a `ScheduleRefusal` as `{ \"refused\": reason, \"conflicts\": [...] }`.\n\n### Screens\n\nClient components; every word in English and Portuguese (`locale`); server actions answer `ScreenAnswer` (null, or\n`{ reason }`). Each shows at once and streams its data inside its own `Suspense`; times are on the company's wall\nclock (`timeZone`).\n\n- **`appointment-calendar`** `AppointmentCalendar({ locale, timeZone, appointments, titleOf, hrefOf?, onSelect?, teams?,\npeople?, vehicles?, showCanceled?, view…, date… })`: the interface's Calendar with a filter by team, person or vehicle.\n- **`appointment-card`** `AppointmentCard({ locale, timeZone, appointment, title, address?, names?, durationMinutes,\nslotsOffered, suggestSlots?, onConfirm?, onFinish?, onCancel?, onOfferSlots?, onSetTime? })`.\n- **`appointment-time-form`** `AppointmentTimeForm` (Set Time); **`slot-offer-form`** `SlotOfferForm` (Offer Slots);\n  **`duration-select`** `DurationSelect`.\n- **`slot-picker`** `SlotPicker({ locale, timeZone, appointment, title, onChoose })`: the client's page; a time too\n  long for a narrow screen wraps onto two lines (it fits 320 px).\n- **`team-section`** `TeamSection`, **`vehicle-section`** `VehicleSection`, **`absence-section`** `AbsenceSection`,\n  built on **`resource-list`** `ResourceList` (Add first, in a row of its own before the list, unless `addable` is\n  false; Edit in place, Delete, optimistic; the form stays open while the server answers, Save showing its loader,\n  and closes once done; refused, it stays as typed, the refusal in a notification and on the field it is about:\n  `refusalField(reason)` names it, and `fields(item, errorOn)` passes `errorOn(name)` as that field's `error`; a\n  plate another vehicle has shows on Plate, an identifier another team has on Identifier). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each\n  optional: Add Team, Edit and Delete show only when given. Each takes `hideTitle`, for a page whose section heading\n  already names it: the card then has no title of its own.\n- **`schedule-words`** `SCHEDULE_WORDS`, `say`, `explainScheduleRefusal`, `stateWords`, `calendarWords`,\n  `dateFieldWords`, `dateRangeWords`; **`appointment-tone`** `APPOINTMENT_TONE`; **`time-span-format`**\n  `formatTimeSpan`, `INTL_LOCALE`; **`local-moment`** `toLocalMoment`, `fromLocalMoment`.",
+  "modules": [
+    {
+      "name": "absence-check",
+      "summary": "",
+      "exports": [
+        {
+          "name": "checkAbsenceDays",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/absence-check",
+          "signatures": ["checkAbsenceDays(startsOn: string, endsOn: string): void"],
+          "summary": "Checks an absence's days: real dates (`yyyy-mm-dd`), the last on or after the first, at most a year apart. Refuses\n`absence-invalid`.",
+          "examples": ["checkAbsenceDays(\"2027-08-02\", \"2027-08-13\");"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "absence-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createAbsence",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/absence-create",
+          "signatures": [
+            "createAbsence(database: Kysely<ScheduleDatabase>, properties: { accountId: string; startsOn: string; endsOn: string }): Promise<string>"
+          ],
+          "summary": "Records a person's holidays or leave, whole days in the company's time zone (first and last included): they are\nthen a conflict for any appointment booking them. Refusals: `absence-invalid`, `account-missing`.",
+          "examples": [
+            "const absenceId = await createAbsence(database, { accountId, startsOn: \"2027-08-02\", endsOn: \"2027-08-13\" });"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "absence-delete",
+      "summary": "",
+      "exports": [
+        {
+          "name": "deleteAbsence",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/absence-delete",
+          "signatures": ["deleteAbsence(database: Kysely<ScheduleDatabase>, absenceId: string): Promise<void>"],
+          "summary": "Deletes an absence. Refusal: `absence-missing`.",
+          "examples": ["await deleteAbsence(database, absenceId);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "absence-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listAbsences",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/absence-list",
+          "signatures": [
+            "listAbsences(database: Kysely<ScheduleDatabase>, properties?: { accountIds?: readonly string[]; from?: string; to?: string }): Promise<Absence[]>"
+          ],
+          "summary": "Absences by their first day, of some people only (`accountIds`) and touching the days from `from` to `to`\n(`yyyy-mm-dd`, included) when given.",
+          "examples": ["const absences = await listAbsences(database, { from: \"2027-08-01\", to: \"2027-08-31\" });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "absence-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AbsenceSection",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/absence-section",
+          "signatures": ["AbsenceSection(properties: AbsenceSectionProperties): Element"],
+          "summary": "The Absences section (holidays and leave): each absence's person and days, Add Absence first (the person and a\nrange of days), then Edit (the days) and Delete.",
+          "examples": [
+            "<AbsenceSection locale=\"en\" absences={absences} people={staff} onCreate={create} onUpdate={update} onDelete={remove} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AbsenceSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/absence-section/type",
+          "signatures": ["interface AbsenceSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "absences",
+              "type": "readonly Absence[] | Promise<readonly Absence[]>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "people",
+              "type": "readonly CalendarResource[]",
+              "optional": false,
+              "summary": "The staff, with their names.",
+              "default": ""
+            },
+            {
+              "name": "today",
+              "type": "string",
+              "optional": true,
+              "summary": "Today, in the company's time zone (an ISO date): no absence starts before it.",
+              "default": ""
+            },
+            {
+              "name": "onCreate",
+              "type": "(absence: { accountId: string; startsOn: string; endsOn: string }) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onUpdate",
+              "type": "(absence: { absenceId: string; startsOn: string; endsOn: string }) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "(absenceId: string) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "hideTitle",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Draws the card without its own title, for a page whose section heading already says it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "absence-update",
+      "summary": "",
+      "exports": [
+        {
+          "name": "updateAbsence",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/absence-update",
+          "signatures": [
+            "updateAbsence(database: Kysely<ScheduleDatabase>, properties: { absenceId: string; startsOn: string; endsOn: string }): Promise<void>"
+          ],
+          "summary": "Moves an absence's days. Refusals: `absence-missing`, `absence-invalid`.",
+          "examples": [
+            "await updateAbsence(database, { absenceId, startsOn: \"2027-08-09\", endsOn: \"2027-08-20\" });"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-calendar",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AppointmentCalendar",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/appointment-calendar",
+          "signatures": ["AppointmentCalendar(properties: AppointmentCalendarProperties): Element"],
+          "summary": "The schedule's calendar (day, week, month) of collections, deliveries and installations, on the company's wall\nclock, each colored by its state, with a filter to show one team's, person's (named, or in a booked team) or\nvehicle's visits. Canceled visits are hidden unless `showCanceled`. While the appointments are on their way, the\ncalendar shows empty.",
+          "examples": [
+            "<AppointmentCalendar locale=\"en\" timeZone=\"Europe/Lisbon\" appointments={week} titleOf={(visit) => titles[visit.id]} hrefOf={(visit) => `/en/schedule/${visit.id}`} teams={teams} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CalendarResource",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-calendar/type",
+          "signatures": ["interface CalendarResource"],
+          "summary": "Something to show the calendar of: a team (with its members), a person or a vehicle.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "optional": false,
+              "summary": "Its name, in the reader's language.",
+              "default": ""
+            },
+            {
+              "name": "memberIds",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "A team's members, so a person's calendar shows their team's visits.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentCalendarProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-calendar/type",
+          "signatures": ["interface AppointmentCalendarProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone: the calendar's days and hours.",
+              "default": ""
+            },
+            {
+              "name": "appointments",
+              "type": "readonly Appointment[] | Promise<readonly Appointment[]>",
+              "optional": false,
+              "summary": "The period's appointments (the application lists them for the view's days), or their promise.",
+              "default": ""
+            },
+            {
+              "name": "titleOf",
+              "type": "(appointment: Appointment) => string",
+              "optional": false,
+              "summary": "An appointment's title on the calendar (\"Delivery · Job 1024\").",
+              "default": ""
+            },
+            {
+              "name": "hrefOf",
+              "type": "(appointment: Appointment) => string",
+              "optional": true,
+              "summary": "Where an appointment opens; otherwise `onSelect`.",
+              "default": ""
+            },
+            {
+              "name": "onSelect",
+              "type": "(appointmentId: string) => void",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "teams",
+              "type": "readonly CalendarResource[]",
+              "optional": true,
+              "summary": "The filter's choices: show everything, or one team's, person's or vehicle's.",
+              "default": ""
+            },
+            {
+              "name": "people",
+              "type": "readonly CalendarResource[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "vehicles",
+              "type": "readonly CalendarResource[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "showCanceled",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Show canceled visits too (hidden unless told).",
+              "default": ""
+            },
+            {
+              "name": "view",
+              "type": "CalendarView",
+              "optional": true,
+              "summary": "The interface calendar's view and day, kept by the parent or by the calendar (see `CalendarProperties`).",
+              "default": ""
+            },
+            {
+              "name": "defaultView",
+              "type": "CalendarView",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onViewChange",
+              "type": "(view: CalendarView) => void",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "date",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "defaultDate",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onDateChange",
+              "type": "(date: string) => void",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "today",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-calendar-event",
+      "summary": "",
+      "exports": [
+        {
+          "name": "appointmentCalendarEvent",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-calendar-event",
+          "signatures": [
+            "appointmentCalendarEvent(appointment: Appointment, words: { domain: string } & Pick<CalendarFileEvent, \"summary\" | \"description\" | \"location\" | \"url\" | \"organizer\">): CalendarFileEvent"
+          ],
+          "summary": "An appointment as a calendar file's event: its id at the application's domain as the stable `UID`, its revision as\n`SEQUENCE` (so a moved or canceled visit replaces the one in the client's calendar), its state as `STATUS`, and the\nwords the application gives (in the client's language).",
+          "examples": [
+            "appointmentCalendarEvent(appointment, { domain: \"platform.luispiresdecor.com\", summary: \"Curtain Installation\", location });"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-cancel",
+      "summary": "",
+      "exports": [
+        {
+          "name": "cancelAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-cancel",
+          "signatures": [
+            "cancelAppointment(database: Kysely<ScheduleDatabase>, properties: { appointmentId: string; reason: string }, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "Cancels an appointment, with why: it books nothing any more. Tells the application `appointment-canceled` (where\nit cancels the reminders and tells the client). Refusals: `appointment-missing`, `appointment-closed`,\n`reason-invalid`.",
+          "examples": [
+            "await cancelAppointment(database, { appointmentId, reason: \"The client moved the delivery.\" }, { configuration });"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-card",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AppointmentCard",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/appointment-card",
+          "signatures": ["AppointmentCard(properties: AppointmentCardProperties): Element"],
+          "summary": "One appointment on a card: its state, time (the company's wall clock), address, teams, people, vehicles and, while\nit waits for the client, the times offered; and the actions its state allows (Confirm, Mark Done, Offer Slots, Set\nTime, Cancel Visit), each shown when its handler is given. A confirmation, a finish or a cancelation shows at once\nwith a loader, and goes back if the server refuses; every result shows a notification. While the appointment is on\nits way, the card shows with skeletons and no actions.",
+          "examples": [
+            "<AppointmentCard locale=\"en\" timeZone=\"Europe/Lisbon\" appointment={read(id)} title=\"Curtain Installation\" durationMinutes={120} slotsOffered={3} onConfirm={confirm} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleNames",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-card/type",
+          "signatures": ["interface ScheduleNames"],
+          "summary": "The names of what an appointment books, by id (the application reads them: teams' words, people, vehicles).",
+          "examples": [],
+          "members": [
+            {
+              "name": "teams",
+              "type": "Readonly<Record<string, string>>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "people",
+              "type": "Readonly<Record<string, string>>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "vehicles",
+              "type": "Readonly<Record<string, string>>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentCardProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-card/type",
+          "signatures": ["interface AppointmentCardProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone: times are shown on its wall clock.",
+              "default": ""
+            },
+            {
+              "name": "appointment",
+              "type": "Appointment | Promise<Appointment>",
+              "optional": false,
+              "summary": "The appointment, or its promise (the card shows at once, its values streaming in).",
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "optional": false,
+              "summary": "What the visit is, in Title Case (\"Curtain Installation · Job 1024\").",
+              "default": ""
+            },
+            {
+              "name": "address",
+              "type": "string",
+              "optional": true,
+              "summary": "The address, in words.",
+              "default": ""
+            },
+            {
+              "name": "names",
+              "type": "ScheduleNames",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "durationMinutes",
+              "type": "number",
+              "optional": false,
+              "summary": "The configuration's slot length and number of slots offered.",
+              "default": ""
+            },
+            {
+              "name": "slotsOffered",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "suggestSlots",
+              "type": "() => Promise<readonly TimeSpan[]>",
+              "optional": true,
+              "summary": "Free slots to fill the offer with (`appointment-slot-suggest`).",
+              "default": ""
+            },
+            {
+              "name": "onConfirm",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Each action shows its button when given (and when the state allows it).",
+              "default": ""
+            },
+            {
+              "name": "onFinish",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onCancel",
+              "type": "(reason: string) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onOfferSlots",
+              "type": "(slots: TimeSpan[], outsideWorkingHours: boolean) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onSetTime",
+              "type": "(span: TimeSpan, outsideWorkingHours: boolean) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-confirm",
+      "summary": "",
+      "exports": [
+        {
+          "name": "confirmAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-confirm",
+          "signatures": [
+            "confirmAppointment(database: Kysely<ScheduleDatabase>, appointmentId: string, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "Confirms a planned appointment's time (staff agreed it with the client). Tells the application\n`appointment-confirmed`. Refusals: `appointment-missing`, `appointment-closed`, `appointment-tentative`,\n`appointment-confirmed`.",
+          "examples": ["await confirmAppointment(database, appointmentId, { configuration, onEvent });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-create",
+          "signatures": [
+            "createAppointment(database: Kysely<ScheduleDatabase>, properties: AppointmentInput, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "Creates an appointment at an address, booking teams, people and vehicles: with its time (state `planned`, to be\nconfirmed), or with slots for the client to choose from (state `tentative`, booking nothing until one is chosen).\nTells the application `appointment-created` (then `appointment-slots-offered`). Refusals: `time-invalid`,\n`slots-invalid`, `time-past`, `appointment-conflict`, `team-missing`, `vehicle-missing`, `account-missing`.",
+          "examples": [
+            "const appointment = await createAppointment(database, { addressId, startsAt, endsAt, teamIds: [fitters] }, { configuration });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentInput",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/appointment-create/type",
+          "signatures": [
+            "type AppointmentInput = ScheduleResources & { addressId: string; outsideWorkingHours?: boolean } & (TimeSpan & { slots?: undefined } | { slots: readonly TimeSpan[]; startsAt?: undefine…"
+          ],
+          "summary": "A new appointment: where, what it books, and either its time or the slots the client chooses from.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-finish",
+      "summary": "",
+      "exports": [
+        {
+          "name": "finishAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-finish",
+          "signatures": [
+            "finishAppointment(database: Kysely<ScheduleDatabase>, appointmentId: string, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "Marks a confirmed appointment done (the visit happened). Tells the application `appointment-finished`. Refusals:\n`appointment-missing`, `appointment-closed`, `appointment-tentative`, `appointment-not-confirmed`.",
+          "examples": ["await finishAppointment(database, appointmentId, { configuration });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "APPOINTMENT_LIST_MAXIMUM_DAYS",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/appointment-list",
+          "signatures": ["APPOINTMENT_LIST_MAXIMUM_DAYS: 62"],
+          "summary": "The longest time one list covers: a calendar's month view and its neighbors' days.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "listAppointments",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-list",
+          "signatures": [
+            "listAppointments(database: Kysely<ScheduleDatabase>, properties: Omit<AppointmentFilter, \"ids\" | \"from\" | \"to\"> & { from: Date; to: Date }): Promise<Appointment[]>"
+          ],
+          "summary": "The appointments overlapping a time (`from` included, `to` excluded, at most 62 days apart), by start: the calendar's\nday, week or month, optionally of some teams, people (named or in a booked team) or vehicles, or states. Refusal:\n`time-invalid`.",
+          "examples": ["const week = await listAppointments(database, { from, to, teamIds: [fitters] });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-read",
+          "signatures": [
+            "readAppointment(database: Kysely<ScheduleDatabase>, appointmentId: string): Promise<Appointment | null>"
+          ],
+          "summary": "One appointment with its state, what it books and its slots, or null.",
+          "examples": ["const appointment = await readAppointment(database, appointmentId);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-reminder-time",
+      "summary": "",
+      "exports": [
+        {
+          "name": "appointmentReminderTime",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-reminder-time",
+          "signatures": [
+            "appointmentReminderTime(appointment: Appointment, hoursBefore: number, now: Date): Date | null"
+          ],
+          "summary": "When an appointment's reminder is due: `hoursBefore` its start, once it is confirmed (null otherwise, or when that\ntime has passed). The application plans it with its reminders (reminder-web-library's `planReminder`, which moves\nit out of quiet hours) on `appointment-confirmed`, and cancels it on `appointment-updated` or\n`appointment-canceled`: this library only says when.",
+          "examples": [
+            "const dueAt = appointmentReminderTime(appointment, 24, new Date());\nif (dueAt) await planReminder(transaction, { identifier: \"appointment-reminder\", subjectId: appointment.id, dueAt }, quiet);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-select",
+      "summary": "",
+      "exports": [
+        {
+          "name": "selectAppointments",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-select",
+          "signatures": [
+            "selectAppointments(database: Kysely<ScheduleDatabase>, properties?: AppointmentFilter): Promise<Appointment[]>"
+          ],
+          "summary": "Reads appointments with their state, what they book, their slots and their facts' times, by start: each filter\ngiven narrows the list (resources match any of those given; a person matches when named or in a booked team).",
+          "examples": ["const [appointment] = await selectAppointments(database, { ids: [appointmentId] });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentFilter",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-select/type",
+          "signatures": ["interface AppointmentFilter extends ScheduleResources"],
+          "summary": "Which appointments to read.",
+          "examples": [],
+          "members": [
+            {
+              "name": "ids",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "from",
+              "type": "Date",
+              "optional": true,
+              "summary": "Only those overlapping this time (`from` included, `to` excluded).",
+              "default": ""
+            },
+            {
+              "name": "to",
+              "type": "Date",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "states",
+              "type": "readonly AppointmentState[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-slot-choose",
+      "summary": "",
+      "exports": [
+        {
+          "name": "chooseAppointmentSlot",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-slot-choose",
+          "signatures": [
+            "chooseAppointmentSlot(database: Kysely<ScheduleDatabase>, properties: { appointmentId: string; slotId: string }, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "The client's choice among the offered slots: the appointment takes the slot's time and is confirmed. Tells the\napplication `appointment-slot-chosen`, then `appointment-confirmed` (where it emails the confirmation with its\ncalendar file and plans the reminder). Refusals: `appointment-missing`, `appointment-closed`,\n`appointment-not-tentative`, `slot-missing`, `time-past`, `appointment-conflict` (the time was taken meanwhile:\noffer new slots).",
+          "examples": ["await chooseAppointmentSlot(database, { appointmentId, slotId }, { configuration, onEvent });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-slot-offer",
+      "summary": "",
+      "exports": [
+        {
+          "name": "writeSlots",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-slot-offer",
+          "signatures": [
+            "writeSlots(transaction: Kysely<ScheduleDatabase>, properties: SlotWrite, properties: ScheduleOptions): Promise<void>"
+          ],
+          "summary": "Writes an offer in the caller's transaction (what `offerAppointmentSlots` and `createAppointment` use): checks the\nslots (1 to the maximum, each a real span starting at its own time, in the future, free for what the appointment\nbooks), replaces any earlier slots, choice and confirmation, marks the appointment tentative and puts its time on\nthe first slot. Refusals: `slots-invalid`, `time-past`, `appointment-conflict`.",
+          "examples": ["await writeSlots(transaction, { appointmentId, slots, teamIds }, options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "offerAppointmentSlots",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-slot-offer",
+          "signatures": [
+            "offerAppointmentSlots(database: Kysely<ScheduleDatabase>, offer: SlotOffer, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "Offers slots for an appointment, for the client to choose one (`chooseAppointmentSlot`): it becomes tentative and\nbooks nothing until then; earlier slots, a choice and a confirmation are replaced. Tells the application\n`appointment-slots-offered` (where it emails \"Choose a Time for Your Visit\"). Refusals: `appointment-missing`,\n`appointment-closed`, `slots-invalid`, `time-past`, `appointment-conflict`.",
+          "examples": [
+            "await offerAppointmentSlots(database, { appointmentId, slots: suggested }, { configuration, onEvent });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SlotOffer",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-slot-offer/type",
+          "signatures": ["interface SlotOffer"],
+          "summary": "Slots offered for an appointment, for the client to choose one.",
+          "examples": [],
+          "members": [
+            {
+              "name": "appointmentId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "slots",
+              "type": "readonly TimeSpan[]",
+              "optional": false,
+              "summary": "From 1 to `APPOINTMENT_SLOT_MAXIMUM`, each starting at a different time.",
+              "default": ""
+            },
+            {
+              "name": "outsideWorkingHours",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Offer times outside working hours too (other conflicts still refuse).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "SlotWrite",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/appointment-slot-offer/type",
+          "signatures": ["type SlotWrite = SlotOffer & ScheduleResources"],
+          "summary": "What `writeSlots` is given: the offer and what the appointment books.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-time-form",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AppointmentTimeForm",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/appointment-time-form",
+          "signatures": ["AppointmentTimeForm(properties: AppointmentTimeFormProperties): Element"],
+          "summary": "\"Set Time\": the start on the company's wall clock, how long it lasts, and whether it may fall outside working\nhours; Save and Cancel. Save waits for both a day and a time, shows its spinner while the server answers, and says\nhow it went.",
+          "examples": [
+            "<AppointmentTimeForm locale=\"en\" timeZone=\"Europe/Lisbon\" durationMinutes={120} onSave={setTime} onClose={close} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentTimeFormProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-time-form/type",
+          "signatures": ["interface AppointmentTimeFormProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone: the field shows its wall clock.",
+              "default": ""
+            },
+            {
+              "name": "startsAt",
+              "type": "Date",
+              "optional": true,
+              "summary": "The time it starts with (the appointment's), if any.",
+              "default": ""
+            },
+            {
+              "name": "durationMinutes",
+              "type": "number",
+              "optional": false,
+              "summary": "How long it lasts at first (the appointment's, or the configuration's slot length).",
+              "default": ""
+            },
+            {
+              "name": "minuteStep",
+              "type": "number",
+              "optional": true,
+              "summary": "The minutes between the times offered (15 unless told).",
+              "default": ""
+            },
+            {
+              "name": "onSave",
+              "type": "(span: TimeSpan, outsideWorkingHours: boolean) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "Saves the time (\"Set Time\"); `outsideWorkingHours` when the person ticked it.",
+              "default": ""
+            },
+            {
+              "name": "onClose",
+              "type": "() => void",
+              "optional": false,
+              "summary": "Cancel pressed, or the time saved.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-tone",
+      "summary": "",
+      "exports": [
+        {
+          "name": "APPOINTMENT_TONE",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/appointment-tone",
+          "signatures": ["APPOINTMENT_TONE: Record<AppointmentState, StatusTone>"],
+          "summary": "Each appointment state's tone, as a status badge's or a calendar event's: waiting is a warning, to confirm is in\nprogress, confirmed is a success, done is neutral, canceled is danger.",
+          "examples": ["<StatusBadge tone={APPOINTMENT_TONE[appointment.state]}>…</StatusBadge>"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-update",
+      "summary": "",
+      "exports": [
+        {
+          "name": "updateAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-update",
+          "signatures": [
+            "updateAppointment(database: Kysely<ScheduleDatabase>, properties: AppointmentUpdate, options: ScheduleOptions): Promise<Appointment>"
+          ],
+          "summary": "Changes an appointment's time, address or what it books (\"Set Time\" included). A new time on a tentative\nappointment ends the wait for the client's choice (the slots stay as its history); a new time on a confirmed one\ntakes the confirmation back, to be confirmed again (and the client told). Tells the application\n`appointment-updated`. Refusals: `appointment-missing`, `appointment-closed`, `time-invalid`,\n`appointment-conflict`, `team-missing`, `vehicle-missing`, `account-missing`.",
+          "examples": [
+            "await updateAppointment(database, { appointmentId, startsAt, endsAt }, { configuration, onEvent });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentUpdate",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/appointment-update/type",
+          "signatures": ["interface AppointmentUpdate extends ScheduleResources"],
+          "summary": "What changes in an appointment: what is given replaces what was there (each list as a whole).",
+          "examples": [],
+          "members": [
+            {
+              "name": "appointmentId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "startsAt",
+              "type": "Date",
+              "optional": true,
+              "summary": "A new time (both, or neither): staff setting it ends a tentative state and asks for a new confirmation.",
+              "default": ""
+            },
+            {
+              "name": "endsAt",
+              "type": "Date",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "addressId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "outsideWorkingHours",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Book it even outside working hours.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "appointment-write",
+      "summary": "",
+      "exports": [
+        {
+          "name": "checkSpan",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-write",
+          "signatures": ["checkSpan(properties: TimeSpan, reason?: \"time-invalid\" | \"slots-invalid\"): void"],
+          "summary": "Checks a time span: real instants, the end after the start, at most a week long. Refuses `time-invalid` (or\n`reason` when given).",
+          "examples": ["checkSpan({ startsAt, endsAt });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeResources",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-write",
+          "signatures": [
+            "writeResources(transaction: Kysely<ScheduleDatabase>, appointmentId: string, properties: ScheduleResources): Promise<void>"
+          ],
+          "summary": "Puts what an appointment books to exactly the lists given (a list left out stays as it was).",
+          "examples": ["await writeResources(transaction, appointmentId, { teamIds: [fitters], vehicleIds: [] });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "refuseConflicts",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-write",
+          "signatures": [
+            "refuseConflicts(transaction: Kysely<ScheduleDatabase>, request: ConflictRequest, configuration: ScheduleConfiguration): Promise<void>"
+          ],
+          "summary": "Refuses `appointment-conflict` (with the conflicts) when anything stands in the way of the time.",
+          "examples": ["await refuseConflicts(transaction, { startsAt, endsAt, teamIds }, configuration);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "settle",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-write",
+          "signatures": ["settle(transaction: Kysely<ScheduleDatabase>, work: () => Promise<Result>): Promise<Result>"],
+          "summary": "Runs the checks Postgres would run at commit now (an overlap that raced past `refuseConflicts`, an impossible state),\nso the refusal comes from here even inside a caller's transaction; and turns a missing team, vehicle or Account into\nits refusal.",
+          "examples": ["await settle(transaction, () => writeResources(transaction, id, resources));"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "lockAppointment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-write",
+          "signatures": [
+            "lockAppointment(transaction: Kysely<ScheduleDatabase>, appointmentId: string, properties?: { closed?: boolean }): Promise<Appointment>"
+          ],
+          "summary": "Locks an appointment for the rest of the transaction and reads it. Refuses `appointment-missing`, and\n`appointment-closed` when it is done or canceled unless `closed` is allowed.",
+          "examples": ["const appointment = await lockAppointment(transaction, appointmentId);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "announce",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/appointment-write",
+          "signatures": [
+            "announce(transaction: Kysely<ScheduleDatabase>, properties: ScheduleOptions, name: ScheduleEventName, appointmentId: string): Promise<Appointment>"
+          ],
+          "summary": "Reads the appointment as it is now and tells the application (`onEvent`), in the transaction. Returns it.",
+          "examples": ["return announce(transaction, options, \"appointment-confirmed\", appointmentId);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "calendar-file-write",
+      "summary": "",
+      "exports": [
+        {
+          "name": "writeCalendarFile",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/calendar-file-write",
+          "signatures": ["writeCalendarFile(properties: CalendarFile): string"],
+          "summary": "A calendar file (`.ics`, RFC 5545) of events, to attach to a confirmation email (`text/calendar; method=PUBLISH`)\nor serve: CRLF lines folded at 75 octets, text escaped, times in UTC so every calendar places them right whatever\nits time zone.",
+          "examples": [
+            "const ics = writeCalendarFile({ events: [appointmentCalendarEvent(appointment, words)], productIdentifier: \"-//Luis Pires Decor//Platform//EN\", now: new Date() });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CalendarFileEvent",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/calendar-file-write/type",
+          "signatures": ["interface CalendarFileEvent"],
+          "summary": "One event of a calendar file (`VEVENT`).",
+          "examples": [],
+          "members": [
+            {
+              "name": "uid",
+              "type": "string",
+              "optional": false,
+              "summary": "Unique and stable across revisions (`<id>@<domain>`): a calendar replaces the event with the same one.",
+              "default": ""
+            },
+            {
+              "name": "startsAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "endsAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "summary",
+              "type": "string",
+              "optional": false,
+              "summary": "The title.",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "location",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "url",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "sequence",
+              "type": "number",
+              "optional": true,
+              "summary": "The revision: a higher one replaces a lower one (0 unless told).",
+              "default": ""
+            },
+            {
+              "name": "status",
+              "type": "\"TENTATIVE\" | \"CONFIRMED\" | \"CANCELLED\"",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "organizer",
+              "type": "{ name?: string; email: string }",
+              "optional": true,
+              "summary": "Who sends it (needed by `REQUEST` and `CANCEL`).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CalendarFile",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/calendar-file-write/type",
+          "signatures": ["interface CalendarFile"],
+          "summary": "A calendar file to write.",
+          "examples": [],
+          "members": [
+            {
+              "name": "events",
+              "type": "readonly CalendarFileEvent[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "method",
+              "type": "\"PUBLISH\" | \"REQUEST\" | \"CANCEL\"",
+              "optional": true,
+              "summary": "`PUBLISH` (the default: just add it), `REQUEST` (an invitation) or `CANCEL`.",
+              "default": ""
+            },
+            {
+              "name": "productIdentifier",
+              "type": "string",
+              "optional": false,
+              "summary": "Who made it (`PRODID`), `-//<Company>//<Product>//EN`.",
+              "default": ""
+            },
+            {
+              "name": "now",
+              "type": "Date",
+              "optional": false,
+              "summary": "When it is written (`DTSTAMP`).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "conflict-find",
+      "summary": "",
+      "exports": [
+        {
+          "name": "findConflicts",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/conflict-find",
+          "signatures": [
+            "findConflicts(database: Kysely<ScheduleDatabase>, properties: ConflictRequest, configuration: ScheduleConfiguration): Promise<Conflict[]>"
+          ],
+          "summary": "What stands in the way of a time for some teams, people and vehicles: another booked appointment (neither tentative\nnor canceled) overlapping it on a team, a person (named, or a member of a team on either side) or a vehicle; an\nabsence of anyone it books on any of its days (in the company's time zone); a retired vehicle; and, unless\n`workingHours` is false, a time outside the working hours. Back-to-back times don't conflict. Empty when the time\nis free.",
+          "examples": [
+            "const conflicts = await findConflicts(database, { startsAt, endsAt, teamIds: [fitters], vehicleIds: [van] }, configuration);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ConflictRequest",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/conflict-find/type",
+          "signatures": ["interface ConflictRequest extends TimeSpan, ScheduleResources"],
+          "summary": "A time asked for some people, teams and vehicles.",
+          "examples": [],
+          "members": [
+            {
+              "name": "exceptAppointmentId",
+              "type": "string",
+              "optional": true,
+              "summary": "The appointment being moved, which is never in its own way.",
+              "default": ""
+            },
+            {
+              "name": "workingHours",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Whether a time outside working hours is a conflict (yes unless told).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "duration-select",
+      "summary": "",
+      "exports": [
+        {
+          "name": "DurationSelect",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/duration-select",
+          "signatures": ["DurationSelect(properties: DurationSelectProperties): Element"],
+          "summary": "A select of how long a visit lasts: the usual durations and the configuration's own, in hours and minutes.",
+          "examples": ["<DurationSelect label=\"Duration\" value={minutes} onChange={setMinutes} minutes={120} />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "DurationSelectProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/duration-select/type",
+          "signatures": ["interface DurationSelectProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "label",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "value",
+              "type": "string",
+              "optional": false,
+              "summary": "Minutes, as text (the select's value).",
+              "default": ""
+            },
+            {
+              "name": "onChange",
+              "type": "(value: string) => void",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "minutes",
+              "type": "number",
+              "optional": false,
+              "summary": "A duration to offer besides the usual ones (the configuration's slot length).",
+              "default": ""
+            },
+            {
+              "name": "disabled",
+              "type": "boolean",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "local-moment",
+      "summary": "",
+      "exports": [
+        {
+          "name": "toLocalMoment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/local-moment",
+          "signatures": ["toLocalMoment(instant: Date, timeZone: string): string"],
+          "summary": "An instant as the company's wall clock (`yyyy-mm-ddThh:mm`), what a `DateTimeField` holds.",
+          "examples": ["toLocalMoment(new Date(\"2027-03-29T08:00:00Z\"), \"Europe/Lisbon\"); // \"2027-03-29T09:00\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "fromLocalMoment",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/local-moment",
+          "signatures": ["fromLocalMoment(moment: string, timeZone: string): Date | null"],
+          "summary": "The instant of the company's wall clock (`yyyy-mm-ddThh:mm`), or null when it isn't one.",
+          "examples": ["fromLocalMoment(\"2027-03-29T09:00\", \"Europe/Lisbon\"); // 2027-03-29T08:00:00.000Z"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "resource-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ResourceList",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/resource-list",
+          "signatures": ["ResourceList(properties: ResourceListProperties<Item>): Element"],
+          "summary": "A card listing things of the schedule (teams, vehicles, absences): Add first, which opens the form; each item with\nEdit (the form in its place, Save and Cancel) and Delete. An added item shows at once and a deleted one goes at\nonce, with a loader until the server answers, taken back if refused, with a notification either way; a refusal also\nshows on the field it is about (`refusalField`), the form kept as typed. While the items are on their way, the card\nshows with a skeleton and Add disabled.",
+          "examples": [
+            "<ResourceList locale=\"en\" title=\"Vehicles\" description=\"The vans used for visits.\" addLabel=\"Add Vehicle\" items={vehicles} identify={(vehicle) => vehicle.id} … />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ResourceListProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/resource-list/type",
+          "signatures": ["interface ResourceListProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "string | undefined",
+              "optional": false,
+              "summary": "The card's title (\"Teams\"); none under a section heading that already says it.",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "ReactNode",
+              "optional": false,
+              "summary": "What the list holds and what it is for, under its title, in plain words (undefined with no title).",
+              "default": ""
+            },
+            {
+              "name": "addLabel",
+              "type": "string",
+              "optional": false,
+              "summary": "The Add button (\"Add Team\").",
+              "default": ""
+            },
+            {
+              "name": "emptyTitle",
+              "type": "string",
+              "optional": false,
+              "summary": "What shows while there are none.",
+              "default": ""
+            },
+            {
+              "name": "emptyText",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "items",
+              "type": "readonly Item[] | Promise<readonly Item[]>",
+              "optional": false,
+              "summary": "The items, or their promise.",
+              "default": ""
+            },
+            {
+              "name": "identify",
+              "type": "(item: Item) => string",
+              "optional": false,
+              "summary": "An item's id (a new one's until the page reads it again).",
+              "default": ""
+            },
+            {
+              "name": "describe",
+              "type": "(item: Item) => ReactNode",
+              "optional": false,
+              "summary": "An item's row: its words.",
+              "default": ""
+            },
+            {
+              "name": "fields",
+              "type": "(item: Item | undefined, errorOn: (name: string) => string | null) => ReactNode",
+              "optional": false,
+              "summary": "The form's fields, empty to add or filled to edit `item`; `errorOn(name)` is the words of the last save's refusal\nwhen it is about the field `name` (`refusalField`), null otherwise: pass it as that field's `error`.",
+              "default": ""
+            },
+            {
+              "name": "refusalField",
+              "type": "(reason: string) => string | null",
+              "optional": true,
+              "summary": "The field (its form name) a refusal is about (`plate-taken` → `plate`), or null; none by default.",
+              "default": ""
+            },
+            {
+              "name": "readItem",
+              "type": "(form: FormData, item: Item | undefined) => Item",
+              "optional": false,
+              "summary": "The item a submitted form shows at once (`item` when editing).",
+              "default": ""
+            },
+            {
+              "name": "onSave",
+              "type": "(form: FormData, item: Item | undefined) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "Saves the form: adds (no `item`) or changes `item`.",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "(item: Item) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Deletes an item; without it there is no Delete.",
+              "default": ""
+            },
+            {
+              "name": "addable",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Whether Add shows (true unless told).",
+              "default": ""
+            },
+            {
+              "name": "editable",
+              "type": "(item: Item) => boolean",
+              "optional": true,
+              "summary": "Whether an item can be edited (every one unless told).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule",
+      "summary": "",
+      "exports": [
+        {
+          "name": "APPOINTMENT_STATES",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule",
+          "signatures": [
+            "APPOINTMENT_STATES: readonly [\"tentative\", \"planned\", \"confirmed\", \"done\", \"canceled\"]"
+          ],
+          "summary": "Every state of an appointment, in the order of its life.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "WEEKDAYS",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule",
+          "signatures": [
+            "WEEKDAYS: readonly [\"monday\", \"tuesday\", \"wednesday\", \"thursday\", \"friday\", \"saturday\", \"sunday\"]"
+          ],
+          "summary": "The days of the week, Monday first.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "APPOINTMENT_SLOT_MAXIMUM",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule",
+          "signatures": ["APPOINTMENT_SLOT_MAXIMUM: 10"],
+          "summary": "The most slots offered for one appointment at once.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CANCEL_REASON_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule",
+          "signatures": ["CANCEL_REASON_MAXIMUM_LENGTH: 2000"],
+          "summary": "The longest reason for a cancelation.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "VEHICLE_NAME_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule",
+          "signatures": ["VEHICLE_NAME_MAXIMUM_LENGTH: 100"],
+          "summary": "The longest vehicle name.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentState",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": [
+            "type AppointmentState = \"tentative\" | \"planned\" | \"confirmed\" | \"done\" | \"canceled\""
+          ],
+          "summary": "Where an appointment is in its life: `tentative` (slots offered, none chosen yet), `planned` (a time set, not yet\nconfirmed), `confirmed` (a slot chosen by the client, or a time confirmed by staff), `done`, or `canceled`.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TimeSpan",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface TimeSpan"],
+          "summary": "A time span: an instant it starts and one it ends (after it starts).",
+          "examples": [],
+          "members": [
+            {
+              "name": "startsAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "endsAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentSlot",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface AppointmentSlot extends TimeSpan"],
+          "summary": "A time offered to the client for an appointment.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "chosen",
+              "type": "boolean",
+              "optional": false,
+              "summary": "Whether the client chose it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Appointment",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface Appointment extends TimeSpan"],
+          "summary": "An appointment (a collection, a delivery, an installation: a visit), with what it books.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "AppointmentState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "addressId",
+              "type": "string",
+              "optional": false,
+              "summary": "The address it happens at (a row of party-web-library's `address`).",
+              "default": ""
+            },
+            {
+              "name": "teamIds",
+              "type": "string[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "accountIds",
+              "type": "string[]",
+              "optional": false,
+              "summary": "People booked by name, besides the members of its teams.",
+              "default": ""
+            },
+            {
+              "name": "vehicleIds",
+              "type": "string[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "slots",
+              "type": "AppointmentSlot[]",
+              "optional": false,
+              "summary": "The slots offered, earliest first (the chosen one marked).",
+              "default": ""
+            },
+            {
+              "name": "canceledReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "Why it was canceled, once it was.",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "confirmedAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "doneAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "sequence",
+              "type": "number",
+              "optional": false,
+              "summary": "The revision for calendar files (`SEQUENCE`): grows with every change.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Team",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface Team"],
+          "summary": "A team (fitters, drivers) and its members' Accounts.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "identifier",
+              "type": "string",
+              "optional": false,
+              "summary": "Kebab-case; its words come from the application's configuration.",
+              "default": ""
+            },
+            {
+              "name": "memberIds",
+              "type": "string[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Vehicle",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface Vehicle"],
+          "summary": "A vehicle of the company's.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "plate",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "retired",
+              "type": "boolean",
+              "optional": false,
+              "summary": "Out of the fleet: kept for its history, booked no more.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Absence",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface Absence"],
+          "summary": "Holidays or leave: whole days (`yyyy-mm-dd`, in the company's time zone), first and last included.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "accountId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "startsOn",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "endsOn",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleConfiguration",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface ScheduleConfiguration"],
+          "summary": "When the company works and how it offers times (a platform configuration's `scheduling`, with its time zone).",
+          "examples": [],
+          "members": [
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone (`Europe/Lisbon`): working hours, days and absences are read there.",
+              "default": ""
+            },
+            {
+              "name": "workdays",
+              "type": "readonly Weekday[]",
+              "optional": false,
+              "summary": "The days it works.",
+              "default": ""
+            },
+            {
+              "name": "hours",
+              "type": "readonly [string, string]",
+              "optional": false,
+              "summary": "The working day's start and end, `hh:mm` (24-hour), in the time zone.",
+              "default": ""
+            },
+            {
+              "name": "slotMinutes",
+              "type": "number",
+              "optional": false,
+              "summary": "How long a slot lasts, and the step between slots, in minutes.",
+              "default": ""
+            },
+            {
+              "name": "slotsOffered",
+              "type": "number",
+              "optional": false,
+              "summary": "How many slots are offered to a client at once.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleEventName",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": [
+            "type ScheduleEventName = \"appointment-created\" | \"appointment-updated\" | \"appointment-slots-offered\" | \"appointment-slot-chosen\" | \"appointment-confirmed\" | \"appointment-canceled\" | \"ap…"
+          ],
+          "summary": "What happened to an appointment (past tense), for the application to act on (emails, reminders, the feed).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleEvent",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface ScheduleEvent"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "name",
+              "type": "ScheduleEventName",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment",
+              "type": "Appointment",
+              "optional": false,
+              "summary": "The appointment as it is after the change.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleOptions",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface ScheduleOptions"],
+          "summary": "What the appointment functions are given: the company's rules, the clock, and what to do after each change.",
+          "examples": [],
+          "members": [
+            {
+              "name": "configuration",
+              "type": "ScheduleConfiguration",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "now",
+              "type": "() => Date",
+              "optional": true,
+              "summary": "The clock (the real one unless told): slots can't be offered or chosen in the past.",
+              "default": ""
+            },
+            {
+              "name": "onEvent",
+              "type": "(event: ScheduleEvent, transaction: Kysely<ScheduleDatabase>) => Promise<void>",
+              "optional": true,
+              "summary": "Called in the change's own transaction once it is written: where an application plans reminders (an appointment's\nreminder before it starts, through reminder-web-library), sends emails and refreshes its caches. A throw undoes the\nchange.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleResources",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": ["interface ScheduleResources"],
+          "summary": "The people, teams and vehicles a time is asked for.",
+          "examples": [],
+          "members": [
+            {
+              "name": "teamIds",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "accountIds",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "vehicleIds",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Conflict",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule/type",
+          "signatures": [
+            "type Conflict = { kind: \"team\"; teamId: string; appointmentId: string } | { kind: \"person\"; accountId: string; appointmentId: string } | { kind: \"vehicle\"; vehicleId: string; a…"
+          ],
+          "summary": "Why a time doesn't work.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule-database",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AuditColumns",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AuditColumns"],
+          "summary": "The four audit columns every table has, kept by the audit trigger.",
+          "examples": [],
+          "members": [
+            {
+              "name": "created_at",
+              "type": "ColumnType<Date, string | Date | undefined, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "created_by",
+              "type": "ColumnType<string | null, string | null | undefined, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "last_updated_at",
+              "type": "ColumnType<Date | null, never, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "last_updated_by",
+              "type": "ColumnType<string | null, never, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Row",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface Row extends AuditColumns"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "Generated<string>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentMark",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentMark extends Row"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "appointment_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Span",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface Span"],
+          "summary": "A span of time.",
+          "examples": [],
+          "members": [
+            {
+              "name": "starts_at",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "ends_at",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "TeamTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface TeamTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "identifier",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "TeamMemberTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface TeamMemberTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "team_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "account_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "VehicleTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface VehicleTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "name",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "plate",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "VehicleRetiredTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface VehicleRetiredTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "vehicle_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentTable extends Row, Span"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "address_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentTeamTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentTeamTable extends AppointmentMark"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "team_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentPersonTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentPersonTable extends AppointmentMark"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "account_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentVehicleTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentVehicleTable extends AppointmentMark"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "vehicle_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentSlotTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentSlotTable extends AppointmentMark, Span"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentSlotChosenTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentSlotChosenTable extends AppointmentMark"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "appointment_slot_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AppointmentCanceledTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AppointmentCanceledTable extends AppointmentMark"],
+          "summary": "A table holding nothing but the appointment it marks (a state's fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "reason_text",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AbsenceTable",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface AbsenceTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "account_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "starts_on",
+              "type": "ColumnType<string | Date, string, string>",
+              "optional": false,
+              "summary": "Days (`yyyy-mm-dd`); read back as text by `to_char`.",
+              "default": ""
+            },
+            {
+              "name": "ends_on",
+              "type": "ColumnType<string | Date, string, string>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleDatabase",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-database/type",
+          "signatures": ["interface ScheduleDatabase"],
+          "summary": "The schedule's tables, as Kysely sees them (the schema first in the search path).",
+          "examples": [],
+          "members": [
+            {
+              "name": "team",
+              "type": "TeamTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "team_member",
+              "type": "TeamMemberTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "vehicle",
+              "type": "VehicleTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "vehicle_retired",
+              "type": "VehicleRetiredTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment",
+              "type": "AppointmentTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_team",
+              "type": "AppointmentTeamTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_person",
+              "type": "AppointmentPersonTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_vehicle",
+              "type": "AppointmentVehicleTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_tentative",
+              "type": "AppointmentMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_slot",
+              "type": "AppointmentSlotTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_slot_chosen",
+              "type": "AppointmentSlotChosenTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_confirmed",
+              "type": "AppointmentMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_canceled",
+              "type": "AppointmentCanceledTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "appointment_done",
+              "type": "AppointmentMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "absence",
+              "type": "AbsenceTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule-migrate",
+      "summary": "",
+      "exports": [
+        {
+          "name": "migrateSchedule",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-migrate",
+          "signatures": [
+            "migrateSchedule(database: Kysely<Schema>, options?: ScheduleMigrationOptions): Promise<string[]>"
+          ],
+          "summary": "Brings the schedule's tables up to date in their schema (`platform` unless told; made when missing): forward only, in\none transaction behind a lock, refusing an edited or removed migration, recorded in `<schema>.schedule_migration`. It\nruns on one connection with the schema first in its search path, then puts that connection's search path back.\nReturns the names it applied. Run it as a deploy step, before the new code serves anyone.",
+          "examples": [
+            "await migrateSchedule(database, { schema: \"platform\" }); // [\"0001-schedule\"], or [] when up to date"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule-migration",
+      "summary": "",
+      "exports": [
+        {
+          "name": "SCHEDULE_MIGRATION_TABLE",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule-migration",
+          "signatures": ["SCHEDULE_MIGRATION_TABLE: \"schedule_migration\""],
+          "summary": "The table that records which schedule migrations a database has applied, in the schedule's schema.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SCHEDULE_TABLES",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule-migration",
+          "signatures": [
+            "SCHEDULE_TABLES: readonly [\"team\", \"team_member\", \"vehicle\", \"vehicle_retired\", \"appointment\", \"appointment_team\", \"appointment_person\", \"appointment_vehicle\", \"appointment_tent…"
+          ],
+          "summary": "Every table the schedule migrations make (besides the migration records).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SCHEDULE_OUTSIDE_REFERENCES",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule-migration",
+          "signatures": ["SCHEDULE_OUTSIDE_REFERENCES: readonly ScheduleOutsideReference[]"],
+          "summary": "The columns naming another library's things by id, without a foreign key, so this library depends on no other\ndomain library: an application composing them (the platform's link migrations) adds the keys, `RESTRICT` for an\nappointment's address (the address can't go while a visit points at it).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "createScheduleMigrations",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-migration",
+          "signatures": ["createScheduleMigrations(properties?: ScheduleMigrationOptions): Migration[]"],
+          "summary": "schedule-web-library's migrations, forward only, for `migrate` (or `migrateSchedule`, which runs them in the right\nschema): the schedule's tables in `schema` (`platform` unless told), team members, appointment people and absences\nreferencing `accountTable` (`account.account`), and the audit columns `actorTable` (`account.application_account`),\nwith the actor setting `<schema>.actor`. The same options must be given every time, or the migrations read as\nchanged.",
+          "examples": ["await migrate(database, createScheduleMigrations(), { table: SCHEDULE_MIGRATION_TABLE });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleMigrationOptions",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-migration/type",
+          "signatures": ["interface ScheduleMigrationOptions"],
+          "summary": "Where schedule-web-library's tables go, and what they reference outside it.",
+          "examples": [],
+          "members": [
+            {
+              "name": "schema",
+              "type": "string",
+              "optional": true,
+              "summary": "The schema of the tables (`platform` by default).",
+              "default": ""
+            },
+            {
+              "name": "accountTable",
+              "type": "string",
+              "optional": true,
+              "summary": "The accounts' table, which team members, appointment people and absences reference (`account.account` by default).",
+              "default": ""
+            },
+            {
+              "name": "actorTable",
+              "type": "string",
+              "optional": true,
+              "summary": "The table of whoever acts, which the audit columns reference (`account.application_account` by default).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleOutsideReference",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-migration/type",
+          "signatures": ["interface ScheduleOutsideReference"],
+          "summary": "A column naming a thing of another library, which an application composing both may give a foreign key.",
+          "examples": [],
+          "members": [
+            {
+              "name": "table",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "column",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "references",
+              "type": "string",
+              "optional": false,
+              "summary": "The other library's table (`address`, from party-web-library).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule-operation",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createScheduleOperations",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-operation",
+          "signatures": [
+            "createScheduleOperations(options: ScheduleOptions): { appointment-list; appointment-read; appointment-create; appointment-update; appointment-slot-suggest; appointment-slot-offer; appointment-slot-choose; appointment-confirm; … 15 more }"
+          ],
+          "summary": "The schedule operations, each declared once for an application's operation registry (its API routes, server\nactions, OpenAPI and `llms.txt`): `appointment-*` (list, read, create, update, slot-suggest, slot-offer, slot-choose,\nconfirm, cancel, finish, conflict-list), `team-*`, `vehicle-*` and `absence-*` (list, create, update, delete). Each\nnames the way of the Action it needs; the application decides which Action (`appointment`, `team`, `vehicle`,\n`absence`; a client choosing a slot of their own visit: `own-work`), checks it, parses the input with `input`, and\nanswers a `ScheduleRefusal` as a refusal (`{ \"refused\": reason, \"conflicts\": [...] }`). `options` are the company's\nrules, the clock and the events (see `ScheduleOptions`).",
+          "examples": [
+            "const operations = createScheduleOperations({ configuration, onEvent });\nconst offer = operations[\"appointment-slot-offer\"];\nconst answer = await offer.run(database, offer.input.parse(body));"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleOperationWay",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule-operation/type",
+          "signatures": ["type ScheduleOperationWay = \"create\" | \"read\" | \"write\" | \"delete\""],
+          "summary": "The four ways of an Action in the account system.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleOperation",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/schedule-operation/type",
+          "signatures": ["interface ScheduleOperation"],
+          "summary": "One operation an API (and an agent) can call, declared once: its name (`<object>-<verb>`, served at\n`/api/<object>/<verb>`), the way of the Action it needs (the application picks the Action: `appointment`, `team`, `vehicle`, `absence`, or a client's `own-work` for choosing a slot),\nwhat it does, its input and output schemas, and what runs it with the parsed input.",
+          "examples": [],
+          "members": [
+            {
+              "name": "name",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "way",
+              "type": "ScheduleOperationWay",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "input",
+              "type": "Input",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "output",
+              "type": "Output",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "run",
+              "type": "(database: Kysely<ScheduleDatabase>, input: output<Input>) => Promise<output<Output>>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule-refusal",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ScheduleRefusal",
+          "kind": "class",
+          "import": "@sharadox/schedule-web-library/schedule-refusal",
+          "signatures": ["class ScheduleRefusal extends Error"],
+          "summary": "What a schedule function throws when it refuses: an expected answer for the caller (an API's 400 or 409, a screen's\nnotification), never a crash. An `appointment-conflict` carries what is in the way.",
+          "examples": [
+            "throw new ScheduleRefusal(\"appointment-conflict\", [{ kind: \"vehicle\", vehicleId, appointmentId }]);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "isScheduleRefusal",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-refusal",
+          "signatures": ["isScheduleRefusal(error: unknown): error is ScheduleRefusal"],
+          "summary": "Whether something thrown is a `ScheduleRefusal`.",
+          "examples": ["if (isScheduleRefusal(error)) return { refused: error.reason, conflicts: error.conflicts };"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleRefusalReason",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule-refusal/type",
+          "signatures": [
+            "type ScheduleRefusalReason = \"team-missing\" | \"vehicle-missing\" | \"absence-missing\" | \"appointment-missing\" | \"slot-missing\" | \"account-missing\" | \"identifier-invalid\" | \"vehicle-invalid\" |…"
+          ],
+          "summary": "Why a schedule function refused (a reason key; words for it come from `SCHEDULE_WORDS` or the application):\n\n- `team-missing`, `vehicle-missing`, `absence-missing`, `appointment-missing`, `slot-missing`, `account-missing`:\n  no such thing;\n- `identifier-invalid`, `vehicle-invalid`, `time-invalid`, `slots-invalid`, `absence-invalid`, `reason-invalid`: a\n  value that isn't one (a time ending before it starts, slots repeated or more than the maximum);\n- `identifier-taken`, `plate-taken`: another team or vehicle has it;\n- `team-in-use`: an appointment books the team (take it off first);\n- `appointment-conflict`: the time overlaps another booking of a team, a person or a vehicle, an absence, a\n  retired vehicle, or falls outside working hours (the refusal lists the conflicts);\n- `time-past`: a slot offered or chosen in the past;\n- `appointment-closed`: the appointment is done or canceled;\n- `appointment-tentative`: it waits for the client's choice (confirm it by choosing a slot, or set a time);\n- `appointment-not-tentative`: no slots wait for a choice;\n- `appointment-confirmed`: already confirmed; `appointment-not-confirmed`: finished before it was confirmed.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "schedule-words",
+      "summary": "",
+      "exports": [
+        {
+          "name": "SCHEDULE_WORDS",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": ["SCHEDULE_WORDS: { common; state; appointment; team; vehicle; absence; conflict; refusal }"],
+          "summary": "Every word of the schedule screens, in English and European Portuguese: Title Case for labels, buttons and headings\n(Portuguese with its small words in lowercase), sentences for the rest. Nothing here names a company.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "say",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": ["say(text: ScheduleText, locale: ScheduleLocale): string"],
+          "summary": "A text in the reader's language.",
+          "examples": ["say(SCHEDULE_WORDS.appointment.offerSlots, \"pt\"); // \"Propor Horas\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "explainScheduleRefusal",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": [
+            "explainScheduleRefusal(properties: { reason: string; conflicts?: readonly { kind: string }[] }, locale: ScheduleLocale): string"
+          ],
+          "summary": "The words of a refusal's reason, and of each conflict it carries (a schedule function's); a reason the application\nalready put in words (anything but a kebab-case identifier: a sentence) as it is; any other, a generic sentence.",
+          "examples": [
+            "explainScheduleRefusal({ reason: \"appointment-conflict\", conflicts: [{ kind: \"vehicle\" }] }, \"en\");\n// \"That time doesn't work. The vehicle is booked then.\"\nexplainScheduleRefusal({ reason: \"This job has no address yet.\" }, \"en\"); // as it is"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "stateWords",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": ["stateWords(state: AppointmentState, locale: ScheduleLocale): string"],
+          "summary": "An appointment state's words.",
+          "examples": ["stateWords(\"tentative\", \"en\"); // \"Waiting for a Choice\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "calendarWords",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": ["calendarWords(locale: ScheduleLocale): CalendarWords"],
+          "summary": "The interface calendar's words.",
+          "examples": ["<Calendar words={calendarWords(\"pt\")} … />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "dateFieldWords",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": ["dateFieldWords(locale: ScheduleLocale): DateFieldWords"],
+          "summary": "The interface date field's words.",
+          "examples": ["<DateTimeField words={dateFieldWords(\"en\")} … />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "dateRangeWords",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/schedule-words",
+          "signatures": ["dateRangeWords(locale: ScheduleLocale): DateRangeWords"],
+          "summary": "The interface date range's words.",
+          "examples": ["<DateRange words={dateRangeWords(\"en\")} … />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleLocale",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule-words/type",
+          "signatures": ["type ScheduleLocale = \"en\" | \"pt\""],
+          "summary": "The languages the schedule screens speak.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ScheduleText",
+          "kind": "type",
+          "import": "@sharadox/schedule-web-library/schedule-words/type",
+          "signatures": ["type ScheduleText = Record<ScheduleLocale, string>"],
+          "summary": "One text in every language of the screens.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "slot-offer-form",
+      "summary": "",
+      "exports": [
+        {
+          "name": "SlotOfferForm",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/slot-offer-form",
+          "signatures": ["SlotOfferForm(properties: SlotOfferFormProperties): Element"],
+          "summary": "\"Offer Slots\": one field per time to offer, filled with the free slots suggested (the company's wall clock), how\nlong each lasts, and whether they may fall outside working hours; Offer and Cancel. While the suggestions are on\ntheir way, the fields show disabled.",
+          "examples": [
+            "<SlotOfferForm locale=\"en\" timeZone=\"Europe/Lisbon\" suggested={suggest()} count={3} durationMinutes={120} onOffer={offer} onClose={close} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SlotOfferFormProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/slot-offer-form/type",
+          "signatures": ["interface SlotOfferFormProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone: the fields show its wall clock.",
+              "default": ""
+            },
+            {
+              "name": "suggested",
+              "type": "readonly TimeSpan[] | Promise<readonly TimeSpan[]>",
+              "optional": false,
+              "summary": "The free slots suggested (`suggestSlots`), filling the fields; on their way, the fields wait.",
+              "default": ""
+            },
+            {
+              "name": "count",
+              "type": "number",
+              "optional": false,
+              "summary": "How many times to offer (the configuration's `slotsOffered`).",
+              "default": ""
+            },
+            {
+              "name": "durationMinutes",
+              "type": "number",
+              "optional": false,
+              "summary": "How long each lasts at first (the configuration's `slotMinutes`).",
+              "default": ""
+            },
+            {
+              "name": "minuteStep",
+              "type": "number",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onOffer",
+              "type": "(slots: TimeSpan[], outsideWorkingHours: boolean) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "Offers the times filled in, earliest first.",
+              "default": ""
+            },
+            {
+              "name": "onClose",
+              "type": "() => void",
+              "optional": false,
+              "summary": "Cancel pressed, or the slots offered.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "slot-picker",
+      "summary": "",
+      "exports": [
+        {
+          "name": "SlotPicker",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/slot-picker",
+          "signatures": ["SlotPicker(properties: SlotPickerProperties): Element"],
+          "summary": "The client's page for a visit (`/<locale>/appointment/<id>`): the times offered as buttons on the company's wall\nclock, one chosen at a time, then Confirm This Time; the confirmation shows at once (going back if refused, with\nthe reason, such as the time having been taken). A visit not waiting for a choice shows its state and time.",
+          "examples": [
+            "<SlotPicker locale=\"pt\" timeZone=\"Europe/Lisbon\" appointment={read(id)} title=\"Instalação de Cortinados\" onChoose={choose} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SlotPickerProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/slot-picker/type",
+          "signatures": ["interface SlotPickerProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone: times are shown on its wall clock (the visit's place).",
+              "default": ""
+            },
+            {
+              "name": "appointment",
+              "type": "Appointment | Promise<Appointment>",
+              "optional": false,
+              "summary": "The appointment, or its promise.",
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "optional": false,
+              "summary": "What the visit is (\"Curtain Installation\").",
+              "default": ""
+            },
+            {
+              "name": "onChoose",
+              "type": "(slotId: string) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "The client's choice (`appointment-slot-choose`).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "slot-suggest",
+      "summary": "",
+      "exports": [
+        {
+          "name": "suggestSlots",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/slot-suggest",
+          "signatures": [
+            "suggestSlots(database: Kysely<ScheduleDatabase>, properties: SlotRequest, properties: ScheduleOptions): Promise<TimeSpan[]>"
+          ],
+          "summary": "The next free slots for some teams, people and vehicles, to offer a client (`offerAppointmentSlots`): on workdays,\nstepping the wall clock by `slotMinutes` from the start of the working hours (the clocks' changes included), each\nending by their end, starting after now, overlapping no booked appointment of what they book, on no day of anyone's\nabsence. None when a vehicle is retired. Refusal: `time-invalid` (a duration or a number of days that isn't one).",
+          "examples": [
+            "const slots = await suggestSlots(database, { teamIds: [fitters], vehicleIds: [van] }, { configuration });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SlotRequest",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/slot-suggest/type",
+          "signatures": ["interface SlotRequest extends ScheduleResources"],
+          "summary": "What free slots are looked for.",
+          "examples": [],
+          "members": [
+            {
+              "name": "durationMinutes",
+              "type": "number",
+              "optional": true,
+              "summary": "How long each slot lasts (the configuration's `slotMinutes` unless told).",
+              "default": ""
+            },
+            {
+              "name": "count",
+              "type": "number",
+              "optional": true,
+              "summary": "How many to find (the configuration's `slotsOffered` unless told).",
+              "default": ""
+            },
+            {
+              "name": "from",
+              "type": "Date",
+              "optional": true,
+              "summary": "The earliest start (the clock's now unless told, and never before it).",
+              "default": ""
+            },
+            {
+              "name": "days",
+              "type": "number",
+              "optional": true,
+              "summary": "How many days ahead to look (60 unless told, at most 366).",
+              "default": ""
+            },
+            {
+              "name": "exceptAppointmentId",
+              "type": "string",
+              "optional": true,
+              "summary": "The appointment being offered, which is never in its own way.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "team-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTeam",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-create",
+          "signatures": [
+            "createTeam(database: Kysely<ScheduleDatabase>, properties: { identifier: string; memberIds?: readonly string[] }): Promise<string>"
+          ],
+          "summary": "Creates a team with its identifier (kebab-case, its words from the configuration) and members' Accounts. Refusals:\n`identifier-invalid`, `identifier-taken`, `account-missing`.",
+          "examples": ["const teamId = await createTeam(database, { identifier: \"fitters\", memberIds: [anaId] });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "team-delete",
+      "summary": "",
+      "exports": [
+        {
+          "name": "deleteTeam",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-delete",
+          "signatures": ["deleteTeam(database: Kysely<ScheduleDatabase>, teamId: string): Promise<void>"],
+          "summary": "Deletes a team and its memberships. Refusals: `team-missing`, `team-in-use` (an appointment books it: take it off\nfirst, so no visit loses its people unseen).",
+          "examples": ["await deleteTeam(database, teamId);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "team-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listTeams",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-list",
+          "signatures": ["listTeams(database: Kysely<ScheduleDatabase>): Promise<Team[]>"],
+          "summary": "Every team, by identifier, with its members' Account ids.",
+          "examples": [
+            "const teams = await listTeams(database); // [{ id, identifier: \"fitters\", memberIds: [anaId] }]"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "team-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "TeamSection",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/team-section",
+          "signatures": ["TeamSection(properties: TeamSectionProperties): Element"],
+          "summary": "The Teams section: each team's name and members, Add Team first, then Edit (its identifier and members, ticked\nfrom the staff) and Delete (refused while a visit books it). Each action shows only when its callback is given:\nnone, and the teams are read-only.",
+          "examples": [
+            "<TeamSection locale=\"en\" teams={teams} people={staff} teamLabel={(identifier) => words[identifier]} onCreate={create} onUpdate={update} onDelete={remove} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TeamSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/team-section/type",
+          "signatures": ["interface TeamSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "teams",
+              "type": "readonly Team[] | Promise<readonly Team[]>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "people",
+              "type": "readonly CalendarResource[]",
+              "optional": false,
+              "summary": "The staff who may be members, with their names.",
+              "default": ""
+            },
+            {
+              "name": "teamLabel",
+              "type": "(identifier: string) => string",
+              "optional": true,
+              "summary": "A team's name from its identifier (the configuration's words); the identifier itself unless given.",
+              "default": ""
+            },
+            {
+              "name": "onCreate",
+              "type": "(team: { identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Adds a team; without it there is no Add Team.",
+              "default": ""
+            },
+            {
+              "name": "onUpdate",
+              "type": "(team: { teamId: string; identifier: string; memberIds: string[] }) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Changes a team; without it there is no Edit.",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "(teamId: string) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Deletes a team; without it there is no Delete.",
+              "default": ""
+            },
+            {
+              "name": "hideTitle",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Draws the card without its own title, for a page whose section heading already says it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "team-update",
+      "summary": "",
+      "exports": [
+        {
+          "name": "updateTeam",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-update",
+          "signatures": [
+            "updateTeam(database: Kysely<ScheduleDatabase>, properties: { teamId: string; identifier?: string; memberIds?: readonly string[] }): Promise<void>"
+          ],
+          "summary": "Changes a team: what is given replaces what was there (`memberIds` as a whole). Refusals: `team-missing`,\n`identifier-invalid`, `identifier-taken`, `account-missing`.",
+          "examples": ["await updateTeam(database, { teamId, memberIds: [anaId, ruiId] });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "team-write",
+      "summary": "",
+      "exports": [
+        {
+          "name": "TEAM_IDENTIFIER",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/team-write",
+          "signatures": ["TEAM_IDENTIFIER: RegExp"],
+          "summary": "A team's identifier: kebab-case, up to 64 characters.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "checkTeamIdentifier",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-write",
+          "signatures": ["checkTeamIdentifier(identifier: string): string"],
+          "summary": "Checks a team's identifier, refusing `identifier-invalid`.",
+          "examples": ["checkTeamIdentifier(\"fitters\"); // \"fitters\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeTeamMembers",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-write",
+          "signatures": [
+            "writeTeamMembers(transaction: Kysely<ScheduleDatabase>, teamId: string, memberIds: readonly string[]): Promise<void>"
+          ],
+          "summary": "Puts a team's members to exactly `memberIds` (inside the caller's transaction).",
+          "examples": ["await writeTeamMembers(transaction, teamId, [anaId, ruiId]);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "refuseTeamError",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/team-write",
+          "signatures": ["refuseTeamError(error: unknown): never"],
+          "summary": "Turns a database error from writing a team into its refusal (`identifier-taken`, `account-missing`), or throws it\non.",
+          "examples": ["try { … } catch (error) { refuseTeamError(error); }"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-schedule-configuration",
+      "summary": "",
+      "exports": [
+        {
+          "name": "TEST_SCHEDULE_CONFIGURATION",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/test-schedule-configuration",
+          "signatures": ["TEST_SCHEDULE_CONFIGURATION: ScheduleConfiguration"],
+          "summary": "A company in Lisbon working Monday to Friday, 09:00 to 18:00, offering three 2-hour slots: Luis Pires Decor's\nrules, for tests.",
+          "examples": [
+            "await createAppointment(database, input, { configuration: TEST_SCHEDULE_CONFIGURATION, now: () => new Date(\"2027-01-01T00:00:00Z\") });"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-schedule-database",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTestScheduleDatabase",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/test-schedule-database",
+          "signatures": ["createTestScheduleDatabase(): Promise<TestScheduleDatabase>"],
+          "summary": "A Postgres in memory (PGlite) with the schedule's tables migrated into `platform`, the connection looking there\nfirst, and stand-ins for the account system's `account.account` and `account.application_account` (an id each):\nfor this library's tests, and for any application's tests of scheduling without the account system.",
+          "examples": [
+            "const memory = await createTestScheduleDatabase();\nconst teamId = await createTeam(memory.database, { identifier: \"fitters\", memberIds: [await memory.createAccount()] });\nawait memory.close();"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TestScheduleDatabase",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/test-schedule-database/type",
+          "signatures": ["interface TestScheduleDatabase extends MemoryDatabase<ScheduleDatabase>"],
+          "summary": "A migrated schedule database in memory, with stand-ins for the account system's tables.",
+          "examples": [],
+          "members": [
+            {
+              "name": "createAccount",
+              "type": "() => Promise<string>",
+              "optional": false,
+              "summary": "Adds a row to the stand-in `account.account`, returning its id.",
+              "default": ""
+            },
+            {
+              "name": "createActor",
+              "type": "() => Promise<string>",
+              "optional": false,
+              "summary": "Adds a row to the stand-in `account.application_account` (whoever acts, for the audit columns), returning its id.",
+              "default": ""
+            },
+            {
+              "name": "deleteAccount",
+              "type": "(accountId: string) => Promise<void>",
+              "optional": false,
+              "summary": "Deletes a stand-in account (its team memberships, appointment links and absences go with it).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "time-span-format",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INTL_LOCALE",
+          "kind": "constant",
+          "import": "@sharadox/schedule-web-library/time-span-format",
+          "signatures": ["INTL_LOCALE: Record<ScheduleLocale, string>"],
+          "summary": "The `Intl` language of a screen's locale.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "formatTimeSpan",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/time-span-format",
+          "signatures": ["formatTimeSpan(properties: TimeSpan, locale: ScheduleLocale, timeZone: string): string"],
+          "summary": "A time span in words, read in the company's time zone: the day and both times (\"Mon, 29 Mar 2027, 09:00–11:00\"),\nor both days when it ends on another.",
+          "examples": [
+            "formatTimeSpan({ startsAt, endsAt }, \"pt\", \"Europe/Lisbon\"); // \"segunda, 29/03/2027, 09:00–11:00\""
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "vehicle-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createVehicle",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/vehicle-create",
+          "signatures": [
+            "createVehicle(database: Kysely<ScheduleDatabase>, vehicle: { name: string; plate: string }): Promise<string>"
+          ],
+          "summary": "Adds a vehicle to the fleet. Refusals: `vehicle-invalid`, `plate-taken`.",
+          "examples": ["const vehicleId = await createVehicle(database, { name: \"Big Van\", plate: \"AA-00-BB\" });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "vehicle-delete",
+      "summary": "",
+      "exports": [
+        {
+          "name": "deleteVehicle",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/vehicle-delete",
+          "signatures": [
+            "deleteVehicle(database: Kysely<ScheduleDatabase>, vehicleId: string): Promise<{ outcome: \"retired\" | \"deleted\" }>"
+          ],
+          "summary": "Takes a vehicle out of the fleet: deleted when no appointment ever booked it, otherwise retired (kept for its\nappointments' history, booked no more). Refusal: `vehicle-missing`.",
+          "examples": ["const { outcome } = await deleteVehicle(database, vehicleId); // \"deleted\" or \"retired\""],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "vehicle-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listVehicles",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/vehicle-list",
+          "signatures": [
+            "listVehicles(database: Kysely<ScheduleDatabase>, properties?: { includeRetired?: boolean }): Promise<Vehicle[]>"
+          ],
+          "summary": "The fleet by name, without the retired vehicles unless `includeRetired`.",
+          "examples": [
+            "const vehicles = await listVehicles(database); // [{ id, name: \"Big Van\", plate: \"AA-00-BB\", retired: false }]"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "vehicle-normalize",
+      "summary": "",
+      "exports": [
+        {
+          "name": "normalizeVehicle",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/vehicle-normalize",
+          "signatures": [
+            "normalizeVehicle(properties: { name: string; plate: string }): { name: string; plate: string }"
+          ],
+          "summary": "A vehicle's name and plate as stored: the name trimmed (1–100), the plate in capitals with single spaces or hyphens\n(2–20 letters and digits). Refuses `vehicle-invalid`.",
+          "examples": [
+            "normalizeVehicle({ name: \" Van \", plate: \"aa-00 bb\" }); // { name: \"Van\", plate: \"AA-00 BB\" }"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "vehicle-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "VehicleSection",
+          "kind": "component",
+          "import": "@sharadox/schedule-web-library/vehicle-section",
+          "signatures": ["VehicleSection(properties: VehicleSectionProperties): Element"],
+          "summary": "The Vehicles section: each vehicle's name and plate, Add Vehicle first, then Edit and Delete (a vehicle that had\nvisits is retired instead, and shown so, without Edit). A plate another vehicle has shows on Plate.",
+          "examples": [
+            "<VehicleSection locale=\"en\" vehicles={vehicles} onCreate={create} onUpdate={update} onDelete={remove} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "VehicleSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/schedule-web-library/vehicle-section/type",
+          "signatures": ["interface VehicleSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ScheduleLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "vehicles",
+              "type": "readonly Vehicle[] | Promise<readonly Vehicle[]>",
+              "optional": false,
+              "summary": "The fleet (retired vehicles included, shown as such, when the application lists them).",
+              "default": ""
+            },
+            {
+              "name": "onCreate",
+              "type": "(vehicle: { name: string; plate: string }) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onUpdate",
+              "type": "(vehicle: { vehicleId: string; name: string; plate: string }) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "(vehicleId: string) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "hideTitle",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Draws the card without its own title, for a page whose section heading already says it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "vehicle-update",
+      "summary": "",
+      "exports": [
+        {
+          "name": "updateVehicle",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/vehicle-update",
+          "signatures": [
+            "updateVehicle(database: Kysely<ScheduleDatabase>, properties: { vehicleId: string; name: string; plate: string }): Promise<void>"
+          ],
+          "summary": "Changes a vehicle's name and plate. Refusals: `vehicle-missing`, `vehicle-invalid`, `plate-taken`.",
+          "examples": ["await updateVehicle(database, { vehicleId, name: \"Small Van\", plate: \"CC-11-DD\" });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "working-hours",
+      "summary": "",
+      "exports": [
+        {
+          "name": "isWithinWorkingHours",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/working-hours",
+          "signatures": ["isWithinWorkingHours(properties: TimeSpan, properties: ScheduleConfiguration): boolean"],
+          "summary": "Whether a time span falls inside one working day: a workday in the company's time zone, from the start of its hours\nto their end (the wall clock's, whatever the clocks did that night).",
+          "examples": [
+            "isWithinWorkingHours({ startsAt, endsAt }, { timeZone: \"Europe/Lisbon\", workdays: [\"monday\"], hours: [\"09:00\", \"18:00\"], … });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "workingDay",
+          "kind": "function",
+          "import": "@sharadox/schedule-web-library/working-hours",
+          "signatures": ["workingDay(date: string, configuration: ScheduleConfiguration): TimeSpan | null"],
+          "summary": "A day's working hours as instants (`date` is `yyyy-mm-dd` in the company's time zone), or null when it isn't a\nworkday.",
+          "examples": [
+            "workingDay(\"2027-03-28\", configuration); // { startsAt: 2027-03-28T08:00Z, endsAt: 2027-03-28T17:00Z } in Lisbon"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    }
+  ]
+}

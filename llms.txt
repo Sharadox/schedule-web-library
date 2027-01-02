@@ -1,16 +1,521 @@
-# schedule-web-library
+# @sharadox/schedule-web-library
 
 > Scheduling for web applications: appointments at a time and an address, teams and their members, vehicles, offered time slots with the client's choice, and conflicts.
 
-This file describes the repository itself, for language models and agents.
+Full documentation: https://sharadox.com/en/documentation/schedule-web-library
 
-- Repository: https://github.com/Sharadox/schedule-web-library (Sharadox organization; main branch `index`, work on `<feature>.development` → `development` → `index`)
-- Agents: AGENTS.md (purpose, layout, commands, rules, how its specialist agent works); the workspace guide is https://github.com/Sharadox/sharadox-tool/blob/index/AGENTS.md
-- Commands: pnpm install, pnpm test:unit, pnpm build, pnpm lint, pnpm type-check, pnpm verify
-- License: Sharadox Open Source License (Licença de Código Aberto Sharadox) 0.3.0; LICENSE.md links the binding Portuguese text (source/license/portuguese.md) and the English translation (source/license/english.md)
-- Purpose: appointments (visits) at an address booking teams, people and vehicles; conflicts (overlaps, absences, working hours, retired vehicles, checked in code and by triggers at commit); slots offered to the client, who chooses one; RFC 5545 calendar files; calendar, card, slot picker and Teams/Vehicles/Absences screens (en, pt)
-- Tables (schema platform, records in platform.schedule_migration): team, team_member, vehicle, vehicle_retired, appointment, appointment_team/_person/_vehicle, appointment_tentative, appointment_slot, appointment_slot_chosen, appointment_confirmed, appointment_canceled, appointment_done, absence; appointment.address_id has no key (SCHEDULE_OUTSIDE_REFERENCES)
-- States: tentative → confirmed (slot chosen); planned → confirmed (confirmAppointment) → done; canceled before done; moving a confirmed visit makes it planned again
-- Rules: ScheduleConfiguration { timeZone, workdays, hours, slotMinutes, slotsOffered } read on the wall clock (time-web-library zonedTime/zonedParts); ScheduleOptions { configuration, now?, onEvent? } (onEvent runs in the change's transaction: plan reminders and emails there)
-- Operations: createScheduleOperations(options) → appointment-list/read/create/update/slot-suggest/slot-offer/slot-choose/confirm/cancel/finish/conflict-list, team-*, vehicle-*, absence-* ({ name, way, description, input, output, run } with zod)
-- Tests: createTestScheduleDatabase() (PGlite), TEST_SCHEDULE_CONFIGURATION (Lisbon)
+Scheduling for web applications: appointments (collections, deliveries, installations: visits) at a time and an
+address, booking teams, people and vehicles; conflicts between them, absences and working hours; time slots offered to
+the client, who chooses one; the calendar screens; and calendar files (`.ics`, RFC 5545) for confirmations.
+
+- **Generic:** nothing names a company. The company's rules are a `ScheduleConfiguration` (time zone, workdays,
+  working hours, slot length, slots offered), read on its wall clock, the nights the clocks change included.
+- **The Database rules:** Postgres tables built with `@sharadox/database-web-library`'s helpers: UUIDv7 ids, the audit
+  columns on every table, presence tables for an appointment's facts (`appointment_tentative`, `appointment_confirmed`,
+  `appointment_done`, `appointment_canceled`), triggers refusing impossible states and overlapping bookings.
+- **No other domain library:** an appointment's address is party-web-library's `address` row, named by id only
+  (`SCHEDULE_OUTSIDE_REFERENCES`); the application composing both adds the foreign key. Reminders and emails are the
+  application's: every change calls the injected `onEvent` in its own transaction (`appointmentReminderTime` says when
+  the reminder is due), so this library depends on neither reminder-web-library nor email-web-library.
+- **Agent-first:** every action is a declared operation (`createScheduleOperations`) with zod schemas.
+- **Screens:** the calendar, an appointment's card with its actions, Set Time, Offer Slots, the client's slot picker,
+  and the Teams, Vehicles and Absences sections, in English and Portuguese, made of `@sharadox/interface-web-library`'s
+  pieces.
+
+## Configuration
+
+Where the tables go and what they reference is given to `migrateSchedule`:
+
+| Option         | Default                       | Meaning                                                                    |
+| -------------- | ----------------------------- | -------------------------------------------------------------------------- |
+| `schema`       | `platform`                    | The schema of the tables (made when missing)                               |
+| `accountTable` | `account.account`             | The accounts' table: team members, people booked and absences reference it |
+| `actorTable`   | `account.application_account` | Whoever acts, which the audit columns `created_by`… reference              |
+
+Give the same options every time: the migrations are checksummed and recorded in `<schema>.schedule_migration`. Who
+acts is the transaction setting `<schema>.actor` (account-web-library's `asActor` sets it); unset means a system job.
+The functions run with the schema first in the connection's search path (`createDatabase({ schema: "platform" })`).
+
+The appointment functions take `ScheduleOptions`:
+
+```ts
+const options: ScheduleOptions = {
+  configuration: {
+    timeZone: "Europe/Lisbon",
+    workdays: ["monday", "tuesday", "wednesday", "thursday", "friday"],
+    hours: ["09:00", "18:00"],
+    slotMinutes: 120,
+    slotsOffered: 3,
+  },
+  now: () => new Date(), // the clock (inject one in tests)
+  onEvent: async ({ name, appointment }, transaction) => {
+    // "appointment-confirmed": email the confirmation with writeCalendarFile, plan the reminder…
+  },
+};
+```
+
+## Example
+
+```ts
+import { migrateSchedule } from "@sharadox/schedule-web-library/schedule-migrate";
+import { createAppointment } from "@sharadox/schedule-web-library/appointment-create";
+import { suggestSlots } from "@sharadox/schedule-web-library/slot-suggest";
+import { offerAppointmentSlots } from "@sharadox/schedule-web-library/appointment-slot-offer";
+import { chooseAppointmentSlot } from "@sharadox/schedule-web-library/appointment-slot-choose";
+
+await migrateSchedule(database); // a deploy step
+
+// Logistics offers three free times for the fitters and the van; the client picks one.
+const resources = { teamIds: [fitters], vehicleIds: [van] };
+const slots = await suggestSlots(database, resources, options);
+const visit = await createAppointment(database, { addressId, slots, ...resources }, options); // tentative
+await chooseAppointmentSlot(database, { appointmentId: visit.id, slotId: visit.slots[1]!.id }, options); // confirmed
+```
+
+## States
+
+`tentative` (slots offered, nothing booked) → `confirmed` (the client chose a slot); or `planned` (a time set by
+staff) → `confirmed` (`confirmAppointment`); then `done` (`finishAppointment`), or `canceled` at any point before.
+Moving a confirmed appointment takes its confirmation back (`planned` again); setting the time of a tentative one ends
+the wait. Only booked appointments (neither tentative nor canceled) can conflict.
+
+## Tables
+
+All in the schema given, each with `id` (UUIDv7) and `created_at`, `created_by`, `last_updated_at`, `last_updated_by`.
+
+| Table                     | Columns                                                        | Rule                                                                     |
+| ------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `team`                    | `identifier` (kebab-case, unique on `lower`)                   | Its words come from the application                                      |
+| `team_member`             | `team_id`, `account_id` → `accountTable` (unique pair)         |                                                                          |
+| `vehicle`                 | `name` (1–100), `plate` (capitals, unique)                     |                                                                          |
+| `vehicle_retired`         | `vehicle_id` (unique)                                          | Kept for its history, booked no more                                     |
+| `appointment`             | `starts_at`, `ends_at` (after it, within a week), `address_id` | `address_id` keyed by the application (`RESTRICT`)                       |
+| `appointment_team`        | `appointment_id`, `team_id` **RESTRICT**                       | No two booked appointments overlap on a team (checked at commit)         |
+| `appointment_person`      | `appointment_id`, `account_id`                                 | Nor on a person, named or a member of a booked team                      |
+| `appointment_vehicle`     | `appointment_id`, `vehicle_id` **RESTRICT**                    | Nor on a vehicle                                                         |
+| `appointment_tentative`   | `appointment_id` (unique)                                      | Has slots; never with `appointment_confirmed`                            |
+| `appointment_slot`        | `appointment_id`, `starts_at`, `ends_at`                       | Offered only while tentative; one per start                              |
+| `appointment_slot_chosen` | `appointment_slot_id` (unique), `appointment_id` (unique)      | Copies the slot's time onto the appointment and ends the tentative state |
+| `appointment_confirmed`   | `appointment_id` (unique)                                      |                                                                          |
+| `appointment_canceled`    | `appointment_id` (unique), `reason_text` (1–2,000)             | Never with `appointment_done`                                            |
+| `appointment_done`        | `appointment_id` (unique)                                      | Only once confirmed                                                      |
+| `absence`                 | `account_id`, `starts_on`, `ends_on` (days, inclusive)         | A conflict on those days (the company's time zone)                       |
+
+## API
+
+Each export has its own entry point (`@sharadox/schedule-web-library/<name>`). Functions take a
+`Kysely<ScheduleDatabase>` and throw `ScheduleRefusal` (with a `reason`, and for `appointment-conflict` the
+`conflicts`) when they refuse; anything else thrown is a crash. Each runs in the caller's transaction when given one.
+
+### Database
+
+- **`schedule-migration`** `createScheduleMigrations(options?)` → `Migration[]`; `SCHEDULE_MIGRATION_TABLE`
+  (`schedule_migration`); `SCHEDULE_TABLES`; `SCHEDULE_OUTSIDE_REFERENCES`. Type `ScheduleMigrationOptions`.
+- **`schedule-migrate`** `migrateSchedule(database, options?)` → names applied (schema made when missing, behind a lock).
+- **`schedule-database`** (types) `ScheduleDatabase` and each table's row type.
+- **`test-schedule-database`** `createTestScheduleDatabase()` → `{ database, close, createAccount, createActor,
+deleteAccount }`: PGlite in memory with the tables in `platform` and stand-ins for the account tables.
+- **`test-schedule-configuration`** `TEST_SCHEDULE_CONFIGURATION`: Lisbon, Monday to Friday 09:00–18:00, three
+  2-hour slots.
+
+### Appointments
+
+- **`appointment-create`** `createAppointment(database, input, options)` → `Appointment`: with `startsAt`/`endsAt`
+  (planned) or `slots` (tentative). Refusals: `time-invalid`, `slots-invalid`, `time-past`, `appointment-conflict`,
+  `team-missing`, `vehicle-missing`, `account-missing`. `outsideWorkingHours: true` books outside working hours.
+- **`appointment-update`** `updateAppointment(database, update, options)`: time, address, teams, people, vehicles.
+  Refusals: `appointment-missing`, `appointment-closed`, and create's.
+- **`appointment-slot-offer`** `offerAppointmentSlots(database, { appointmentId, slots, outsideWorkingHours? }, options)`;
+  `writeSlots` (in a transaction). Refusals: `slots-invalid`, `time-past`, `appointment-conflict`, `appointment-closed`.
+- **`appointment-slot-choose`** `chooseAppointmentSlot(database, { appointmentId, slotId }, options)`. Refusals:
+  `appointment-not-tentative`, `slot-missing`, `time-past`, `appointment-conflict`, `appointment-closed`.
+- **`appointment-confirm`** `confirmAppointment(database, id, options)` (`appointment-tentative`,
+  `appointment-confirmed`); **`appointment-finish`** `finishAppointment(database, id, options)`
+  (`appointment-not-confirmed`); **`appointment-cancel`** `cancelAppointment(database, { appointmentId, reason },
+options)` (`reason-invalid`); each also `appointment-missing`, `appointment-closed`.
+- **`appointment-read`** `readAppointment(database, id)` → `Appointment | null`; **`appointment-list`**
+  `listAppointments(database, { from, to, teamIds?, accountIds?, vehicleIds?, states? })` (at most 62 days);
+  **`appointment-select`** `selectAppointments(database, filter)`.
+- **`conflict-find`** `findConflicts(database, { startsAt, endsAt, teamIds?, accountIds?, vehicleIds?,
+exceptAppointmentId?, workingHours? }, configuration)` → `Conflict[]` (`team`, `person`, `vehicle`, `absence`,
+  `vehicle-retired`, `working-hours`).
+- **`slot-suggest`** `suggestSlots(database, { teamIds?, accountIds?, vehicleIds?, durationMinutes?, count?, from?,
+days?, exceptAppointmentId? }, options)` → free `TimeSpan[]`, stepping the wall clock by `slotMinutes`.
+- **`working-hours`** `isWithinWorkingHours(span, configuration)`, `workingDay(date, configuration)`.
+- **`appointment-reminder-time`** `appointmentReminderTime(appointment, hoursBefore, now)` → `Date | null`.
+- **`appointment-write`** `checkSpan`, `writeResources`, `refuseConflicts`, `settle`, `lockAppointment`, `announce`:
+  what the functions above share.
+
+### Teams, vehicles, absences
+
+- **`team-create`** `createTeam(database, { identifier, memberIds? })`; **`team-update`** `updateTeam(database, {
+teamId, identifier?, memberIds? })`; **`team-delete`** `deleteTeam(database, teamId)` (`team-in-use`);
+  **`team-list`** `listTeams(database)`; **`team-write`** `checkTeamIdentifier`, `writeTeamMembers`.
+- **`vehicle-create`**, **`vehicle-update`** (`plate-taken`, `vehicle-invalid`), **`vehicle-delete`**
+  `deleteVehicle(database, id)` → `{ outcome: "deleted" | "retired" }`, **`vehicle-list`** `listVehicles(database, {
+includeRetired? })`, **`vehicle-normalize`** `normalizeVehicle`.
+- **`absence-create`**, **`absence-update`**, **`absence-delete`**, **`absence-list`** `listAbsences(database, {
+accountIds?, from?, to? })`, **`absence-check`** `checkAbsenceDays`.
+
+### Calendar files
+
+- **`calendar-file-write`** `writeCalendarFile({ events, method?, productIdentifier, now })` → RFC 5545 text (CRLF,
+  folded at 75 octets, UTC times). Types `CalendarFile`, `CalendarFileEvent`.
+- **`appointment-calendar-event`** `appointmentCalendarEvent(appointment, { domain, summary, description?, location?,
+url?, organizer? })` → its event (`UID` `<id>@<domain>`, `SEQUENCE` the appointment's, `STATUS` by state).
+
+### Values
+
+- **`schedule`** `APPOINTMENT_STATES`, `WEEKDAYS`, `APPOINTMENT_SLOT_MAXIMUM` (10), `CANCEL_REASON_MAXIMUM_LENGTH`,
+  `VEHICLE_NAME_MAXIMUM_LENGTH`; types `Appointment`, `AppointmentSlot`, `AppointmentState`, `Team`, `Vehicle`,
+  `Absence`, `TimeSpan`, `ScheduleConfiguration`, `ScheduleOptions`, `ScheduleEvent`, `ScheduleResources`, `Conflict`.
+- **`schedule-refusal`** `ScheduleRefusal`, `isScheduleRefusal`; type `ScheduleRefusalReason`.
+
+Database errors are read with database-web-library's `database-error-code`.
+
+### Operations (agent-first)
+
+**`schedule-operation`** `createScheduleOperations(options)` → `appointment-list`, `appointment-read`,
+`appointment-create`, `appointment-update`, `appointment-slot-suggest`, `appointment-slot-offer`,
+`appointment-slot-choose`, `appointment-confirm`, `appointment-cancel`, `appointment-finish`,
+`appointment-conflict-list`, `team-*`, `vehicle-*`, `absence-*` (`list`, `create`, `update`, `delete`), each `{ name,
+way, description, input, output, run(database, input) }` (zod; instants as ISO text with their offset). The
+application's registry serves each at `/api/<object>/<verb>`, checks the Action it chooses in the operation's `way`,
+and answers a `ScheduleRefusal` as `{ "refused": reason, "conflicts": [...] }`.
+
+### Screens
+
+Client components; every word in English and Portuguese (`locale`); server actions answer `ScreenAnswer` (null, or
+`{ reason }`). Each shows at once and streams its data inside its own `Suspense`; times are on the company's wall
+clock (`timeZone`).
+
+- **`appointment-calendar`** `AppointmentCalendar({ locale, timeZone, appointments, titleOf, hrefOf?, onSelect?, teams?,
+people?, vehicles?, showCanceled?, view…, date… })`: the interface's Calendar with a filter by team, person or vehicle.
+- **`appointment-card`** `AppointmentCard({ locale, timeZone, appointment, title, address?, names?, durationMinutes,
+slotsOffered, suggestSlots?, onConfirm?, onFinish?, onCancel?, onOfferSlots?, onSetTime? })`.
+- **`appointment-time-form`** `AppointmentTimeForm` (Set Time); **`slot-offer-form`** `SlotOfferForm` (Offer Slots);
+  **`duration-select`** `DurationSelect`.
+- **`slot-picker`** `SlotPicker({ locale, timeZone, appointment, title, onChoose })`: the client's page; a time too
+  long for a narrow screen wraps onto two lines (it fits 320 px).
+- **`team-section`** `TeamSection`, **`vehicle-section`** `VehicleSection`, **`absence-section`** `AbsenceSection`,
+  built on **`resource-list`** `ResourceList` (Add first, in a row of its own before the list, unless `addable` is
+  false; Edit in place, Delete, optimistic; the form stays open while the server answers, Save showing its loader,
+  and closes once done; refused, it stays as typed, the refusal in a notification and on the field it is about:
+  `refusalField(reason)` names it, and `fields(item, errorOn)` passes `errorOn(name)` as that field's `error`; a
+  plate another vehicle has shows on Plate, an identifier another team has on Identifier). `TeamSection`'s `onCreate`, `onUpdate` and `onDelete` are each
+  optional: Add Team, Edit and Delete show only when given. Each takes `hideTitle`, for a page whose section heading
+  already names it: the card then has no title of its own.
+- **`schedule-words`** `SCHEDULE_WORDS`, `say`, `explainScheduleRefusal`, `stateWords`, `calendarWords`,
+  `dateFieldWords`, `dateRangeWords`; **`appointment-tone`** `APPOINTMENT_TONE`; **`time-span-format`**
+  `formatTimeSpan`, `INTL_LOCALE`; **`local-moment`** `toLocalMoment`, `fromLocalMoment`.
+
+## Install
+
+```sh
+pnpm add @sharadox/schedule-web-library
+```
+
+## API
+
+Each export in a line: its signature and the first sentence of its JSDoc. Its properties, examples and the rest of its words: https://sharadox.com/en/documentation/schedule-web-library.
+
+### `@sharadox/schedule-web-library/absence-check`
+
+- `checkAbsenceDays(startsOn: string, endsOn: string): void`: Checks an absence's days: real dates (`yyyy-mm-dd`), the last on or after the first, at most a year apart.
+
+### `@sharadox/schedule-web-library/absence-create`
+
+- `createAbsence(database: Kysely<ScheduleDatabase>, properties: { accountId: string; startsOn: string; endsOn: string }): Promise<string>`: Records a person's holidays or leave, whole days in the company's time zone (first and last included): they are then a conflict for any appointment booking them.
+
+### `@sharadox/schedule-web-library/absence-delete`
+
+- `deleteAbsence(database: Kysely<ScheduleDatabase>, absenceId: string): Promise<void>`: Deletes an absence.
+
+### `@sharadox/schedule-web-library/absence-list`
+
+- `listAbsences(database: Kysely<ScheduleDatabase>, properties?: { accountIds?: readonly string[]; from?: string; to?: string }): Promise<Absence[]>`: Absences by their first day, of some people only (`accountIds`) and touching the days from `from` to `to` (`yyyy-mm-dd`, included) when given.
+
+### `@sharadox/schedule-web-library/absence-section`
+
+- `AbsenceSection(properties: AbsenceSectionProperties): Element`: The Absences section (holidays and leave): each absence's person and days, Add Absence first (the person and a range of days), then Edit (the days) and Delete.
+- `interface AbsenceSectionProperties`
+
+### `@sharadox/schedule-web-library/absence-update`
+
+- `updateAbsence(database: Kysely<ScheduleDatabase>, properties: { absenceId: string; startsOn: string; endsOn: string }): Promise<void>`: Moves an absence's days.
+
+### `@sharadox/schedule-web-library/appointment-calendar`
+
+- `AppointmentCalendar(properties: AppointmentCalendarProperties): Element`: The schedule's calendar (day, week, month) of collections, deliveries and installations, on the company's wall clock, each colored by its state, with a filter to show one team's, person's (named, or in a booked team) or vehicle's visits.
+- `interface CalendarResource`: Something to show the calendar of: a team (with its members), a person or a vehicle.
+- `interface AppointmentCalendarProperties`
+
+### `@sharadox/schedule-web-library/appointment-calendar-event`
+
+- `appointmentCalendarEvent(appointment: Appointment, words: { domain: string } & Pick<CalendarFileEvent, "summary" | "description" | "location" | "url" | "organizer">): CalendarFileEvent`: An appointment as a calendar file's event: its id at the application's domain as the stable `UID`, its revision as `SEQUENCE` (so a moved or canceled visit replaces the one in the client's calendar), its state as `STATUS`, and the words the application gives (in the client's language).
+
+### `@sharadox/schedule-web-library/appointment-cancel`
+
+- `cancelAppointment(database: Kysely<ScheduleDatabase>, properties: { appointmentId: string; reason: string }, options: ScheduleOptions): Promise<Appointment>`: Cancels an appointment, with why: it books nothing any more.
+
+### `@sharadox/schedule-web-library/appointment-card`
+
+- `AppointmentCard(properties: AppointmentCardProperties): Element`: One appointment on a card: its state, time (the company's wall clock), address, teams, people, vehicles and, while it waits for the client, the times offered; and the actions its state allows (Confirm, Mark Done, Offer Slots, Set Time, Cancel Visit), each shown when its handler is given.
+- `interface ScheduleNames`: The names of what an appointment books, by id (the application reads them: teams' words, people, vehicles).
+- `interface AppointmentCardProperties`
+
+### `@sharadox/schedule-web-library/appointment-confirm`
+
+- `confirmAppointment(database: Kysely<ScheduleDatabase>, appointmentId: string, options: ScheduleOptions): Promise<Appointment>`: Confirms a planned appointment's time (staff agreed it with the client).
+
+### `@sharadox/schedule-web-library/appointment-create`
+
+- `createAppointment(database: Kysely<ScheduleDatabase>, properties: AppointmentInput, options: ScheduleOptions): Promise<Appointment>`: Creates an appointment at an address, booking teams, people and vehicles: with its time (state `planned`, to be confirmed), or with slots for the client to choose from (state `tentative`, booking nothing until one is chosen).
+- `type AppointmentInput = ScheduleResources & { addressId: string; outsideWorkingHours?: boolean } & (TimeSpan & { slots?: undefined } | { slots: readonly TimeSpan[]; startsAt?: undefine…`: A new appointment: where, what it books, and either its time or the slots the client chooses from.
+
+### `@sharadox/schedule-web-library/appointment-finish`
+
+- `finishAppointment(database: Kysely<ScheduleDatabase>, appointmentId: string, options: ScheduleOptions): Promise<Appointment>`: Marks a confirmed appointment done (the visit happened).
+
+### `@sharadox/schedule-web-library/appointment-list`
+
+- `APPOINTMENT_LIST_MAXIMUM_DAYS: 62`: The longest time one list covers: a calendar's month view and its neighbors' days.
+- `listAppointments(database: Kysely<ScheduleDatabase>, properties: Omit<AppointmentFilter, "ids" | "from" | "to"> & { from: Date; to: Date }): Promise<Appointment[]>`: The appointments overlapping a time (`from` included, `to` excluded, at most 62 days apart), by start: the calendar's day, week or month, optionally of some teams, people (named or in a booked team) or vehicles, or states.
+
+### `@sharadox/schedule-web-library/appointment-read`
+
+- `readAppointment(database: Kysely<ScheduleDatabase>, appointmentId: string): Promise<Appointment | null>`: One appointment with its state, what it books and its slots, or null.
+
+### `@sharadox/schedule-web-library/appointment-reminder-time`
+
+- `appointmentReminderTime(appointment: Appointment, hoursBefore: number, now: Date): Date | null`: When an appointment's reminder is due: `hoursBefore` its start, once it is confirmed (null otherwise, or when that time has passed).
+
+### `@sharadox/schedule-web-library/appointment-select`
+
+- `selectAppointments(database: Kysely<ScheduleDatabase>, properties?: AppointmentFilter): Promise<Appointment[]>`: Reads appointments with their state, what they book, their slots and their facts' times, by start: each filter given narrows the list (resources match any of those given; a person matches when named or in a booked team).
+- `interface AppointmentFilter extends ScheduleResources`: Which appointments to read.
+
+### `@sharadox/schedule-web-library/appointment-slot-choose`
+
+- `chooseAppointmentSlot(database: Kysely<ScheduleDatabase>, properties: { appointmentId: string; slotId: string }, options: ScheduleOptions): Promise<Appointment>`: The client's choice among the offered slots: the appointment takes the slot's time and is confirmed.
+
+### `@sharadox/schedule-web-library/appointment-slot-offer`
+
+- `writeSlots(transaction: Kysely<ScheduleDatabase>, properties: SlotWrite, properties: ScheduleOptions): Promise<void>`: Writes an offer in the caller's transaction (what `offerAppointmentSlots` and `createAppointment` use): checks the slots (1 to the maximum, each a real span starting at its own time, in the future, free for what the appointment books), replaces any earlier slots, choice and confirmation, marks the appointment tentative and puts its time on the first slot.
+- `offerAppointmentSlots(database: Kysely<ScheduleDatabase>, offer: SlotOffer, options: ScheduleOptions): Promise<Appointment>`: Offers slots for an appointment, for the client to choose one (`chooseAppointmentSlot`): it becomes tentative and books nothing until then; earlier slots, a choice and a confirmation are replaced.
+- `interface SlotOffer`: Slots offered for an appointment, for the client to choose one.
+- `type SlotWrite = SlotOffer & ScheduleResources`: What `writeSlots` is given: the offer and what the appointment books.
+
+### `@sharadox/schedule-web-library/appointment-time-form`
+
+- `AppointmentTimeForm(properties: AppointmentTimeFormProperties): Element`: "Set Time": the start on the company's wall clock, how long it lasts, and whether it may fall outside working hours; Save and Cancel.
+- `interface AppointmentTimeFormProperties`
+
+### `@sharadox/schedule-web-library/appointment-tone`
+
+- `APPOINTMENT_TONE: Record<AppointmentState, StatusTone>`: Each appointment state's tone, as a status badge's or a calendar event's: waiting is a warning, to confirm is in progress, confirmed is a success, done is neutral, canceled is danger.
+
+### `@sharadox/schedule-web-library/appointment-update`
+
+- `updateAppointment(database: Kysely<ScheduleDatabase>, properties: AppointmentUpdate, options: ScheduleOptions): Promise<Appointment>`: Changes an appointment's time, address or what it books ("Set Time" included).
+- `interface AppointmentUpdate extends ScheduleResources`: What changes in an appointment: what is given replaces what was there (each list as a whole).
+
+### `@sharadox/schedule-web-library/appointment-write`
+
+- `checkSpan(properties: TimeSpan, reason?: "time-invalid" | "slots-invalid"): void`: Checks a time span: real instants, the end after the start, at most a week long.
+- `writeResources(transaction: Kysely<ScheduleDatabase>, appointmentId: string, properties: ScheduleResources): Promise<void>`: Puts what an appointment books to exactly the lists given (a list left out stays as it was).
+- `refuseConflicts(transaction: Kysely<ScheduleDatabase>, request: ConflictRequest, configuration: ScheduleConfiguration): Promise<void>`: Refuses `appointment-conflict` (with the conflicts) when anything stands in the way of the time.
+- `settle(transaction: Kysely<ScheduleDatabase>, work: () => Promise<Result>): Promise<Result>`: Runs the checks Postgres would run at commit now (an overlap that raced past `refuseConflicts`, an impossible state), so the refusal comes from here even inside a caller's transaction; and turns a missing team, vehicle or Account into its refusal.
+- `lockAppointment(transaction: Kysely<ScheduleDatabase>, appointmentId: string, properties?: { closed?: boolean }): Promise<Appointment>`: Locks an appointment for the rest of the transaction and reads it.
+- `announce(transaction: Kysely<ScheduleDatabase>, properties: ScheduleOptions, name: ScheduleEventName, appointmentId: string): Promise<Appointment>`: Reads the appointment as it is now and tells the application (`onEvent`), in the transaction.
+
+### `@sharadox/schedule-web-library/calendar-file-write`
+
+- `writeCalendarFile(properties: CalendarFile): string`: A calendar file (`.ics`, RFC 5545) of events, to attach to a confirmation email (`text/calendar; method=PUBLISH`) or serve: CRLF lines folded at 75 octets, text escaped, times in UTC so every calendar places them right whatever its time zone.
+- `interface CalendarFileEvent`: One event of a calendar file (`VEVENT`).
+- `interface CalendarFile`: A calendar file to write.
+
+### `@sharadox/schedule-web-library/conflict-find`
+
+- `findConflicts(database: Kysely<ScheduleDatabase>, properties: ConflictRequest, configuration: ScheduleConfiguration): Promise<Conflict[]>`: What stands in the way of a time for some teams, people and vehicles: another booked appointment (neither tentative nor canceled) overlapping it on a team, a person (named, or a member of a team on either side) or a vehicle; an absence of anyone it books on any of its days (in the company's time zone); a retired vehicle; and, unless `workingHours` is false, a time outside the working hours.
+- `interface ConflictRequest extends TimeSpan, ScheduleResources`: A time asked for some people, teams and vehicles.
+
+### `@sharadox/schedule-web-library/duration-select`
+
+- `DurationSelect(properties: DurationSelectProperties): Element`: A select of how long a visit lasts: the usual durations and the configuration's own, in hours and minutes.
+- `interface DurationSelectProperties`
+
+### `@sharadox/schedule-web-library/local-moment`
+
+- `toLocalMoment(instant: Date, timeZone: string): string`: An instant as the company's wall clock (`yyyy-mm-ddThh:mm`), what a `DateTimeField` holds.
+- `fromLocalMoment(moment: string, timeZone: string): Date | null`: The instant of the company's wall clock (`yyyy-mm-ddThh:mm`), or null when it isn't one.
+
+### `@sharadox/schedule-web-library/resource-list`
+
+- `ResourceList(properties: ResourceListProperties<Item>): Element`: A card listing things of the schedule (teams, vehicles, absences): Add first, which opens the form; each item with Edit (the form in its place, Save and Cancel) and Delete.
+- `interface ResourceListProperties`
+
+### `@sharadox/schedule-web-library/schedule`
+
+- `APPOINTMENT_STATES: readonly ["tentative", "planned", "confirmed", "done", "canceled"]`: Every state of an appointment, in the order of its life.
+- `WEEKDAYS: readonly ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]`: The days of the week, Monday first.
+- `APPOINTMENT_SLOT_MAXIMUM: 10`: The most slots offered for one appointment at once.
+- `CANCEL_REASON_MAXIMUM_LENGTH: 2000`: The longest reason for a cancelation.
+- `VEHICLE_NAME_MAXIMUM_LENGTH: 100`: The longest vehicle name.
+- `type AppointmentState = "tentative" | "planned" | "confirmed" | "done" | "canceled"`: Where an appointment is in its life: `tentative` (slots offered, none chosen yet), `planned` (a time set, not yet confirmed), `confirmed` (a slot chosen by the client, or a time confirmed by staff), `done`, or `canceled`.
+- `interface TimeSpan`: A time span: an instant it starts and one it ends (after it starts).
+- `interface AppointmentSlot extends TimeSpan`: A time offered to the client for an appointment.
+- `interface Appointment extends TimeSpan`: An appointment (a collection, a delivery, an installation: a visit), with what it books.
+- `interface Team`: A team (fitters, drivers) and its members' Accounts.
+- `interface Vehicle`: A vehicle of the company's.
+- `interface Absence`: Holidays or leave: whole days (`yyyy-mm-dd`, in the company's time zone), first and last included.
+- `interface ScheduleConfiguration`: When the company works and how it offers times (a platform configuration's `scheduling`, with its time zone).
+- `type ScheduleEventName = "appointment-created" | "appointment-updated" | "appointment-slots-offered" | "appointment-slot-chosen" | "appointment-confirmed" | "appointment-canceled" | "ap…`: What happened to an appointment (past tense), for the application to act on (emails, reminders, the feed).
+- `interface ScheduleEvent`
+- `interface ScheduleOptions`: What the appointment functions are given: the company's rules, the clock, and what to do after each change.
+- `interface ScheduleResources`: The people, teams and vehicles a time is asked for.
+- `type Conflict = { kind: "team"; teamId: string; appointmentId: string } | { kind: "person"; accountId: string; appointmentId: string } | { kind: "vehicle"; vehicleId: string; a…`: Why a time doesn't work.
+
+### `@sharadox/schedule-web-library/schedule-database`
+
+- `interface AuditColumns`: The four audit columns every table has, kept by the audit trigger.
+- `interface Row extends AuditColumns`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface AppointmentMark extends Row`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface Span`: A span of time.
+- `interface TeamTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface TeamMemberTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface VehicleTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface VehicleRetiredTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface AppointmentTable extends Row, Span`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface AppointmentTeamTable extends AppointmentMark`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface AppointmentPersonTable extends AppointmentMark`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface AppointmentVehicleTable extends AppointmentMark`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface AppointmentSlotTable extends AppointmentMark, Span`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface AppointmentSlotChosenTable extends AppointmentMark`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface AppointmentCanceledTable extends AppointmentMark`: A table holding nothing but the appointment it marks (a state's fact).
+- `interface AbsenceTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface ScheduleDatabase`: The schedule's tables, as Kysely sees them (the schema first in the search path).
+
+### `@sharadox/schedule-web-library/schedule-migrate`
+
+- `migrateSchedule(database: Kysely<Schema>, options?: ScheduleMigrationOptions): Promise<string[]>`: Brings the schedule's tables up to date in their schema (`platform` unless told; made when missing): forward only, in one transaction behind a lock, refusing an edited or removed migration, recorded in `<schema>.schedule_migration`.
+
+### `@sharadox/schedule-web-library/schedule-migration`
+
+- `SCHEDULE_MIGRATION_TABLE: "schedule_migration"`: The table that records which schedule migrations a database has applied, in the schedule's schema.
+- `SCHEDULE_TABLES: readonly ["team", "team_member", "vehicle", "vehicle_retired", "appointment", "appointment_team", "appointment_person", "appointment_vehicle", "appointment_tent…`: Every table the schedule migrations make (besides the migration records).
+- `SCHEDULE_OUTSIDE_REFERENCES: readonly ScheduleOutsideReference[]`: The columns naming another library's things by id, without a foreign key, so this library depends on no other domain library: an application composing them (the platform's link migrations) adds the keys, `RESTRICT` for an appointment's address (the address can't go while a visit points at it).
+- `createScheduleMigrations(properties?: ScheduleMigrationOptions): Migration[]`: schedule-web-library's migrations, forward only, for `migrate` (or `migrateSchedule`, which runs them in the right schema): the schedule's tables in `schema` (`platform` unless told), team members, appointment people and absences referencing `accountTable` (`account.account`), and the audit columns `actorTable` (`account.application_account`), with the actor setting `<schema>.actor`.
+- `interface ScheduleMigrationOptions`: Where schedule-web-library's tables go, and what they reference outside it.
+- `interface ScheduleOutsideReference`: A column naming a thing of another library, which an application composing both may give a foreign key.
+
+### `@sharadox/schedule-web-library/schedule-operation`
+
+- `createScheduleOperations(options: ScheduleOptions): { appointment-list; appointment-read; appointment-create; appointment-update; appointment-slot-suggest; appointment-slot-offer; appointment-slot-choose; appointment-confirm; … 15 more }`: The schedule operations, each declared once for an application's operation registry (its API routes, server actions, OpenAPI and `llms.txt`): `appointment-*` (list, read, create, update, slot-suggest, slot-offer, slot-choose, confirm, cancel, finish, conflict-list), `team-*`, `vehicle-*` and `absence-*` (list, create, update, delete).
+- `type ScheduleOperationWay = "create" | "read" | "write" | "delete"`: The four ways of an Action in the account system.
+- `interface ScheduleOperation`: One operation an API (and an agent) can call, declared once: its name (`<object>-<verb>`, served at `/api/<object>/<verb>`), the way of the Action it needs (the application picks the Action: `appointment`, `team`, `vehicle`, `absence`, or a client's `own-work` for choosing a slot), what it does, its input and output schemas, and what runs it with the parsed input.
+
+### `@sharadox/schedule-web-library/schedule-refusal`
+
+- `class ScheduleRefusal extends Error`: What a schedule function throws when it refuses: an expected answer for the caller (an API's 400 or 409, a screen's notification), never a crash.
+- `isScheduleRefusal(error: unknown): error is ScheduleRefusal`: Whether something thrown is a `ScheduleRefusal`.
+- `type ScheduleRefusalReason = "team-missing" | "vehicle-missing" | "absence-missing" | "appointment-missing" | "slot-missing" | "account-missing" | "identifier-invalid" | "vehicle-invalid" |…`: Why a schedule function refused (a reason key; words for it come from `SCHEDULE_WORDS` or the application): - `team-missing`, `vehicle-missing`, `absence-missing`, `appointment-missing`, `slot-missing`, `account-missing`: no such thing; - `identifier-invalid`, `vehicle-invalid`, `time-invalid`, `slots-invalid`, `absence-invalid`, `reason-invalid`: a value that isn't one (a time ending before it starts, slots repeated or more than the maximum); - `identifier-taken`, `plate-taken`: another team or vehicle has it; - `team-in-use`: an appointment books the team (take it off first); - `appointment-conflict`: the time overlaps another booking of a team, a person or a vehicle, an absence, a retired vehicle, or falls outside working hours (the refusal lists the conflicts); - `time-past`: a slot offered or chosen in the past; - `appointment-closed`: the appointment is done or canceled; - `appointment-tentative`: it waits for the client's choice (confirm it by choosing a slot, or set a time); - `appointment-not-tentative`: no slots wait for a choice; - `appointment-confirmed`: already confirmed; `appointment-not-confirmed`: finished before it was confirmed.
+
+### `@sharadox/schedule-web-library/schedule-words`
+
+- `SCHEDULE_WORDS: { common; state; appointment; team; vehicle; absence; conflict; refusal }`: Every word of the schedule screens, in English and European Portuguese: Title Case for labels, buttons and headings (Portuguese with its small words in lowercase), sentences for the rest.
+- `say(text: ScheduleText, locale: ScheduleLocale): string`: A text in the reader's language.
+- `explainScheduleRefusal(properties: { reason: string; conflicts?: readonly { kind: string }[] }, locale: ScheduleLocale): string`: The words of a refusal's reason, and of each conflict it carries (a schedule function's); a reason the application already put in words (anything but a kebab-case identifier: a sentence) as it is; any other, a generic sentence.
+- `stateWords(state: AppointmentState, locale: ScheduleLocale): string`: An appointment state's words.
+- `calendarWords(locale: ScheduleLocale): CalendarWords`: The interface calendar's words.
+- `dateFieldWords(locale: ScheduleLocale): DateFieldWords`: The interface date field's words.
+- `dateRangeWords(locale: ScheduleLocale): DateRangeWords`: The interface date range's words.
+- `type ScheduleLocale = "en" | "pt"`: The languages the schedule screens speak.
+- `type ScheduleText = Record<ScheduleLocale, string>`: One text in every language of the screens.
+
+### `@sharadox/schedule-web-library/slot-offer-form`
+
+- `SlotOfferForm(properties: SlotOfferFormProperties): Element`: "Offer Slots": one field per time to offer, filled with the free slots suggested (the company's wall clock), how long each lasts, and whether they may fall outside working hours; Offer and Cancel.
+- `interface SlotOfferFormProperties`
+
+### `@sharadox/schedule-web-library/slot-picker`
+
+- `SlotPicker(properties: SlotPickerProperties): Element`: The client's page for a visit (`/<locale>/appointment/<id>`): the times offered as buttons on the company's wall clock, one chosen at a time, then Confirm This Time; the confirmation shows at once (going back if refused, with the reason, such as the time having been taken).
+- `interface SlotPickerProperties`
+
+### `@sharadox/schedule-web-library/slot-suggest`
+
+- `suggestSlots(database: Kysely<ScheduleDatabase>, properties: SlotRequest, properties: ScheduleOptions): Promise<TimeSpan[]>`: The next free slots for some teams, people and vehicles, to offer a client (`offerAppointmentSlots`): on workdays, stepping the wall clock by `slotMinutes` from the start of the working hours (the clocks' changes included), each ending by their end, starting after now, overlapping no booked appointment of what they book, on no day of anyone's absence.
+- `interface SlotRequest extends ScheduleResources`: What free slots are looked for.
+
+### `@sharadox/schedule-web-library/team-create`
+
+- `createTeam(database: Kysely<ScheduleDatabase>, properties: { identifier: string; memberIds?: readonly string[] }): Promise<string>`: Creates a team with its identifier (kebab-case, its words from the configuration) and members' Accounts.
+
+### `@sharadox/schedule-web-library/team-delete`
+
+- `deleteTeam(database: Kysely<ScheduleDatabase>, teamId: string): Promise<void>`: Deletes a team and its memberships.
+
+### `@sharadox/schedule-web-library/team-list`
+
+- `listTeams(database: Kysely<ScheduleDatabase>): Promise<Team[]>`: Every team, by identifier, with its members' Account ids.
+
+### `@sharadox/schedule-web-library/team-section`
+
+- `TeamSection(properties: TeamSectionProperties): Element`: The Teams section: each team's name and members, Add Team first, then Edit (its identifier and members, ticked from the staff) and Delete (refused while a visit books it).
+- `interface TeamSectionProperties`
+
+### `@sharadox/schedule-web-library/team-update`
+
+- `updateTeam(database: Kysely<ScheduleDatabase>, properties: { teamId: string; identifier?: string; memberIds?: readonly string[] }): Promise<void>`: Changes a team: what is given replaces what was there (`memberIds` as a whole).
+
+### `@sharadox/schedule-web-library/team-write`
+
+- `TEAM_IDENTIFIER: RegExp`: A team's identifier: kebab-case, up to 64 characters.
+- `checkTeamIdentifier(identifier: string): string`: Checks a team's identifier, refusing `identifier-invalid`.
+- `writeTeamMembers(transaction: Kysely<ScheduleDatabase>, teamId: string, memberIds: readonly string[]): Promise<void>`: Puts a team's members to exactly `memberIds` (inside the caller's transaction).
+- `refuseTeamError(error: unknown): never`: Turns a database error from writing a team into its refusal (`identifier-taken`, `account-missing`), or throws it on.
+
+### `@sharadox/schedule-web-library/test-schedule-configuration`
+
+- `TEST_SCHEDULE_CONFIGURATION: ScheduleConfiguration`: A company in Lisbon working Monday to Friday, 09:00 to 18:00, offering three 2-hour slots: Luis Pires Decor's rules, for tests.
+
+### `@sharadox/schedule-web-library/test-schedule-database`
+
+- `createTestScheduleDatabase(): Promise<TestScheduleDatabase>`: A Postgres in memory (PGlite) with the schedule's tables migrated into `platform`, the connection looking there first, and stand-ins for the account system's `account.account` and `account.application_account` (an id each): for this library's tests, and for any application's tests of scheduling without the account system.
+- `interface TestScheduleDatabase extends MemoryDatabase<ScheduleDatabase>`: A migrated schedule database in memory, with stand-ins for the account system's tables.
+
+### `@sharadox/schedule-web-library/time-span-format`
+
+- `INTL_LOCALE: Record<ScheduleLocale, string>`: The `Intl` language of a screen's locale.
+- `formatTimeSpan(properties: TimeSpan, locale: ScheduleLocale, timeZone: string): string`: A time span in words, read in the company's time zone: the day and both times ("Mon, 29 Mar 2027, 09:00–11:00"), or both days when it ends on another.
+
+### `@sharadox/schedule-web-library/vehicle-create`
+
+- `createVehicle(database: Kysely<ScheduleDatabase>, vehicle: { name: string; plate: string }): Promise<string>`: Adds a vehicle to the fleet.
+
+### `@sharadox/schedule-web-library/vehicle-delete`
+
+- `deleteVehicle(database: Kysely<ScheduleDatabase>, vehicleId: string): Promise<{ outcome: "retired" | "deleted" }>`: Takes a vehicle out of the fleet: deleted when no appointment ever booked it, otherwise retired (kept for its appointments' history, booked no more).
+
+### `@sharadox/schedule-web-library/vehicle-list`
+
+- `listVehicles(database: Kysely<ScheduleDatabase>, properties?: { includeRetired?: boolean }): Promise<Vehicle[]>`: The fleet by name, without the retired vehicles unless `includeRetired`.
+
+### `@sharadox/schedule-web-library/vehicle-normalize`
+
+- `normalizeVehicle(properties: { name: string; plate: string }): { name: string; plate: string }`: A vehicle's name and plate as stored: the name trimmed (1–100), the plate in capitals with single spaces or hyphens (2–20 letters and digits).
+
+### `@sharadox/schedule-web-library/vehicle-section`
+
+- `VehicleSection(properties: VehicleSectionProperties): Element`: The Vehicles section: each vehicle's name and plate, Add Vehicle first, then Edit and Delete (a vehicle that had visits is retired instead, and shown so, without Edit).
+- `interface VehicleSectionProperties`
+
+### `@sharadox/schedule-web-library/vehicle-update`
+
+- `updateVehicle(database: Kysely<ScheduleDatabase>, properties: { vehicleId: string; name: string; plate: string }): Promise<void>`: Changes a vehicle's name and plate.
+
+### `@sharadox/schedule-web-library/working-hours`
+
+- `isWithinWorkingHours(properties: TimeSpan, properties: ScheduleConfiguration): boolean`: Whether a time span falls inside one working day: a workday in the company's time zone, from the start of its hours to their end (the wall clock's, whatever the clocks did that night).
+- `workingDay(date: string, configuration: ScheduleConfiguration): TimeSpan | null`: A day's working hours as instants (`date` is `yyyy-mm-dd` in the company's time zone), or null when it isn't a workday.
